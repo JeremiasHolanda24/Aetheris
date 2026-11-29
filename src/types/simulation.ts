@@ -56,6 +56,7 @@ export interface DiagnosticFlags {
   terrainNoLighting: boolean;
   terrainNoSkyAtmo: boolean;
   terrainFewerPatches: boolean;
+  useStandardTerrain: boolean;
   showColliders: boolean;
   noReentryGlow: boolean;
   noReentryParticles: boolean;
@@ -64,6 +65,7 @@ export interface DiagnosticFlags {
   noPoiEffects: boolean;
   noFuelHullBars: boolean;
   noAutosave: boolean;
+  noSonarCooldown: boolean;
 }
 
 export const DEFAULT_DIAGNOSTICS: DiagnosticFlags = {
@@ -83,6 +85,7 @@ export const DEFAULT_DIAGNOSTICS: DiagnosticFlags = {
   terrainNoLighting: false,
   terrainNoSkyAtmo: false,
   terrainFewerPatches: false,
+  useStandardTerrain: false,
   showColliders: false,
   noReentryGlow: false,
   noReentryParticles: false,
@@ -91,6 +94,7 @@ export const DEFAULT_DIAGNOSTICS: DiagnosticFlags = {
   noPoiEffects: false,
   noFuelHullBars: false,
   noAutosave: false,
+  noSonarCooldown: false,
 };
 
 export interface BenchmarkStepResult {
@@ -259,6 +263,7 @@ export interface CollectHudState {
   label: string;
   kind: PoiType | 'flora';
   inventoryFull: boolean;
+  capacity?: number;
 }
 
 export interface HudToastMessage {
@@ -274,6 +279,32 @@ export interface HorizonHudState {
   color: string;
   viewportW: number;
   viewportH: number;
+}
+
+export type StationKioskId =
+  | 'merchant'
+  | 'workshop'
+  | 'dispatch'
+  | 'service'
+  | 'lounge';
+
+export interface StationInteractPrompt {
+  visible: boolean;
+  kiosk: StationKioskId;
+  label: string;
+  actionText: string;
+}
+
+export interface StationIndicatorState extends OffScreenIndicatorState {
+  sonarFlash: number;
+}
+
+export interface SonarHudState {
+  waveProgress: number; // -1 inactive, 0..1 expanding wave
+  revealAlpha: number; // 0..1 fade alpha for revealed markers
+  cooldownProgress: number; // 0..1 (1 = ready)
+  cooldownSec: number; // remaining seconds
+  stationFlash: number; // 0..1 wave pulse on station indicator
 }
 
 export interface TelemetrySnapshot {
@@ -313,6 +344,9 @@ export interface TelemetrySnapshot {
   landHint: string;
   collectAvailable: boolean;
   collectLabel: string;
+  nearStationInteract: boolean;
+  stationInteractKiosk: StationKioskId;
+  stationInteractLabel: string;
   player: PlayerStateSnapshot;
   indicator: OffScreenIndicatorState;
 }

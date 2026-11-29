@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PlanetParams } from '../types/simulation';
-import { POI_RESPAWN_SECONDS } from './economy';
+import { POI_RESPAWN_SECONDS, SONAR_MAX_MARKERS } from './economy';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
 import { getPlanetTerrainHeight } from './terrainMath';
 
@@ -59,10 +59,8 @@ const MOON_POI_COUNT = 6;
 const TOTAL_POI_COUNT = PLANET_POI_COUNT + MOON_POI_COUNT;
 const POI_VISIBILITY_RADIUS = 600;
 const POI_VISIBILITY_RADIUS_SQ = POI_VISIBILITY_RADIUS * POI_VISIBILITY_RADIUS;
-const SMOKE_VISIBILITY_RADIUS = 260;
-const SMOKE_VISIBILITY_RADIUS_SQ = SMOKE_VISIBILITY_RADIUS * SMOKE_VISIBILITY_RADIUS;
-const PUFFS_PER_WRECK = 4;
-const MAX_SMOKE_INSTANCES = TOTAL_POI_COUNT * PUFFS_PER_WRECK;
+const SPATIAL_GRID_SIZE = 6;
+const SPATIAL_CELL_COUNT = 6 * SPATIAL_GRID_SIZE * SPATIAL_GRID_SIZE;
 const POI_SEED = 0x7e31c59a;
 
 export const POI_LABELS: Record<PoiType, string> = {
@@ -93,10 +91,10 @@ const _mat = new THREE.Matrix4();
 const _color = new THREE.Color();
 const _refAxisA = new THREE.Vector3();
 const _refAxisB = new THREE.Vector3();
-const _smokePos = new THREE.Vector3();
-const _smokeNorm = new THREE.Vector3();
-const _smokeTangA = new THREE.Vector3();
-const _smokeTangB = new THREE.Vector3();
+const _qDir = new THREE.Vector3();
+const _qTangA = new THREE.Vector3();
+const _qTangB = new THREE.Vector3();
+const _qSample = new THREE.Vector3();
 
 function mulberry32(seed: number): () => number {
   let a = seed >>> 0;
@@ -286,35 +284,46 @@ export class PoiManager {
     { id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() },
     { id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() },
   ];
+  private readonly sonarCandidates: PoiHudCandidate[] = Array.from(
+    { length: SONAR_MAX_MARKERS },
+    () => ({ id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() }),
+  );
 
   private readonly crystalGeo: THREE.BufferGeometry;
   private readonly wreckGeo: THREE.BufferGeometry;
   private readonly ruinGeo: THREE.BufferGeometry;
   private readonly depletedGeo: THREE.BufferGeometry;
-  private readonly smokeGeo: THREE.BufferGeometry;
 
-  private readonly crystalMat: THREE.MeshStandardMaterial;
-  private readonly wreckMat: THREE.MeshStandardMaterial;
-  private readonly ruinMat: THREE.MeshStandardMaterial;
-  private readonly depletedMat: THREE.MeshStandardMaterial;
-  private readonly smokeMat: THREE.MeshBasicMaterial;
+  private readonly crystalMat: THREE.MeshLambertMaterial;
+  private readonly wreckMat: THREE.MeshLambertMaterial;
+  private readonly ruinMat: THREE.MeshLambertMaterial;
+  private readonly depletedMat: THREE.MeshLambertMaterial;
 
   private readonly crystalMesh: THREE.InstancedMesh;
   private readonly wreckMesh: THREE.InstancedMesh;
   private readonly ruinMesh: THREE.InstancedMesh;
   private readonly depletedMesh: THREE.InstancedMesh;
-  private readonly smokeMesh: THREE.InstancedMesh;
 
   private readonly allMeshes: THREE.InstancedMesh[] = [];
+  private readonly spatialCells: number[][] = Array.from(
+    { length: SPATIAL_CELL_COUNT },
+    () => [],
+  );
+  private readonly querySeen = new Uint8Array(TOTAL_POI_COUNT);
+  private readonly queryCandidates: number[] = [];
   private readonly warmupSavedVisible: boolean[] = [];
   private readonly warmupSavedCount: number[] = [];
   private readonly warmupDummyMat = new THREE.Matrix4();
+  private readonly lastUpdateFocusPos = new THREE.Vector3(1e9, 1e9, 1e9);
 
   private planetSig = '';
+  private cachedPlanetRadius = 360;
   private instancesDirty = true;
   private forceDisabled = false;
   private effectsDisabled = false;
   private lastGameElapsed = 0;
+  private lastInstanceRefreshTime = -10;
+  private earliestRespawnAt = Infinity;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -323,45 +332,29 @@ export class PoiManager {
     this.wreckGeo = buildWreckGeometry();
     this.ruinGeo = buildRuinGeometry();
     this.depletedGeo = buildDepletedGeometry();
-    this.smokeGeo = new THREE.IcosahedronGeometry(0.42, 0);
 
-    this.crystalMat = new THREE.MeshStandardMaterial({
+    this.crystalMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
       flatShading: true,
-      roughness: 0.28,
-      metalness: 0.15,
       emissive: new THREE.Color(0x0ea5e9),
       emissiveIntensity: 0.55,
     });
 
-    this.wreckMat = new THREE.MeshStandardMaterial({
+    this.wreckMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
       flatShading: true,
-      roughness: 0.72,
-      metalness: 0.45,
     });
 
-    this.ruinMat = new THREE.MeshStandardMaterial({
+    this.ruinMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
       flatShading: true,
-      roughness: 0.85,
-      metalness: 0.12,
       emissive: new THREE.Color(0x581c87),
       emissiveIntensity: 0.22,
     });
 
-    this.depletedMat = new THREE.MeshStandardMaterial({
+    this.depletedMat = new THREE.MeshLambertMaterial({
       vertexColors: true,
       flatShading: true,
-      roughness: 0.94,
-      metalness: 0.05,
-    });
-
-    this.smokeMat = new THREE.MeshBasicMaterial({
-      color: 0x94a3b8,
-      transparent: true,
-      opacity: 0.26,
-      depthWrite: false,
     });
 
     this.crystalMesh = new THREE.InstancedMesh(
@@ -384,18 +377,12 @@ export class PoiManager {
       this.depletedMat,
       TOTAL_POI_COUNT,
     );
-    this.smokeMesh = new THREE.InstancedMesh(
-      this.smokeGeo,
-      this.smokeMat,
-      MAX_SMOKE_INSTANCES,
-    );
 
     this.allMeshes.push(
       this.crystalMesh,
       this.wreckMesh,
       this.ruinMesh,
       this.depletedMesh,
-      this.smokeMesh,
     );
 
     for (let i = 0; i < this.allMeshes.length; i++) {
@@ -425,12 +412,6 @@ export class PoiManager {
   public setEffectsDisabled(disabled: boolean): void {
     if (this.effectsDisabled === disabled) return;
     this.effectsDisabled = disabled;
-    if (disabled) {
-      this.smokeMesh.visible = false;
-      this.smokeMesh.count = 0;
-    } else {
-      this.instancesDirty = true;
-    }
   }
 
   public getNearestPlanetPoi(
@@ -496,7 +477,136 @@ export class PoiManager {
     for (let i = 0; i < this.pois.length; i++) {
       this.pois[i].depletedUntil = -1;
     }
+    this.earliestRespawnAt = Infinity;
     this.instancesDirty = true;
+  }
+
+  private static dirToCellIdx(nx: number, ny: number, nz: number): number {
+    const ax = Math.abs(nx);
+    const ay = Math.abs(ny);
+    const az = Math.abs(nz);
+    let face = 0;
+    let u = 0;
+    let v = 0;
+    if (ay >= ax && ay >= az) {
+      const inv = 1 / Math.max(ay, 1e-6);
+      if (ny >= 0) {
+        face = 0;
+        u = nx * inv;
+        v = -nz * inv;
+      } else {
+        face = 1;
+        u = nx * inv;
+        v = nz * inv;
+      }
+    } else if (ax >= ay && ax >= az) {
+      const inv = 1 / Math.max(ax, 1e-6);
+      if (nx >= 0) {
+        face = 2;
+        u = -nz * inv;
+        v = ny * inv;
+      } else {
+        face = 3;
+        u = nz * inv;
+        v = ny * inv;
+      }
+    } else {
+      const inv = 1 / Math.max(az, 1e-6);
+      if (nz >= 0) {
+        face = 4;
+        u = nx * inv;
+        v = ny * inv;
+      } else {
+        face = 5;
+        u = -nx * inv;
+        v = ny * inv;
+      }
+    }
+    const iu = Math.min(
+      SPATIAL_GRID_SIZE - 1,
+      Math.max(0, Math.floor((u * 0.5 + 0.5) * SPATIAL_GRID_SIZE)),
+    );
+    const iv = Math.min(
+      SPATIAL_GRID_SIZE - 1,
+      Math.max(0, Math.floor((v * 0.5 + 0.5) * SPATIAL_GRID_SIZE)),
+    );
+    return face * (SPATIAL_GRID_SIZE * SPATIAL_GRID_SIZE) + iv * SPATIAL_GRID_SIZE + iu;
+  }
+
+  private rebuildSpatialIndex(): void {
+    for (let i = 0; i < SPATIAL_CELL_COUNT; i++) {
+      this.spatialCells[i].length = 0;
+    }
+    for (let i = 0; i < this.pois.length; i++) {
+      const p = this.pois[i];
+      if (p.body !== 'planet') continue;
+      const cell = PoiManager.dirToCellIdx(p.dirX, p.dirY, p.dirZ);
+      this.spatialCells[cell].push(i);
+    }
+  }
+
+  private collectSpatialCandidates(pos: THREE.Vector3, maxDist: number): void {
+    this.queryCandidates.length = 0;
+    const len = pos.length();
+    const angSpan = maxDist / Math.max(this.cachedPlanetRadius, 30);
+
+    // Fallback to all POIs only if query radius covers most of the planet
+    if (len < this.cachedPlanetRadius * 0.4 || angSpan >= 1.15) {
+      for (let i = 0; i < this.pois.length; i++) {
+        this.queryCandidates.push(i);
+      }
+      return;
+    }
+
+    this.querySeen.fill(0);
+    _qDir.copy(pos).divideScalar(len);
+    if (Math.abs(_qDir.y) < 0.9) {
+      _qTangA.set(0, 1, 0);
+    } else {
+      _qTangA.set(1, 0, 0);
+    }
+    _qTangA.crossVectors(_qTangA, _qDir).normalize();
+    _qTangB.crossVectors(_qDir, _qTangA).normalize();
+
+    const stepAng = Math.min(0.32, Math.max(0.18, angSpan * 0.5));
+    const rings = Math.max(1, Math.ceil(angSpan / stepAng));
+
+    const addCell = (cellIdx: number) => {
+      const bucket = this.spatialCells[cellIdx];
+      for (let j = 0; j < bucket.length; j++) {
+        const poiIdx = bucket[j];
+        if (this.querySeen[poiIdx] === 0) {
+          this.querySeen[poiIdx] = 1;
+          this.queryCandidates.push(poiIdx);
+        }
+      }
+    };
+
+    addCell(PoiManager.dirToCellIdx(_qDir.x, _qDir.y, _qDir.z));
+    for (let r = 1; r <= rings; r++) {
+      const theta = (r / rings) * Math.min(1.15, angSpan + 0.12);
+      const cosT = Math.cos(theta);
+      const sinT = Math.sin(theta);
+      const samples = 8;
+      for (let s = 0; s < samples; s++) {
+        const a = (s / samples) * Math.PI * 2;
+        _qSample
+          .copy(_qDir)
+          .multiplyScalar(cosT)
+          .addScaledVector(_qTangA, sinT * Math.cos(a))
+          .addScaledVector(_qTangB, sinT * Math.sin(a))
+          .normalize();
+        addCell(PoiManager.dirToCellIdx(_qSample.x, _qSample.y, _qSample.z));
+      }
+    }
+
+    // Always include moon POIs (6 items)
+    for (let i = PLANET_POI_COUNT; i < this.pois.length; i++) {
+      if (this.querySeen[i] === 0) {
+        this.querySeen[i] = 1;
+        this.queryCandidates.push(i);
+      }
+    }
   }
 
   public rebuildIfNeeded(
@@ -514,6 +624,7 @@ export class PoiManager {
     }
 
     this.planetSig = sig;
+    this.cachedPlanetRadius = planet.planetRadius;
     this.pois.length = 0;
 
     const rng = mulberry32(POI_SEED);
@@ -749,7 +860,20 @@ export class PoiManager {
     }
 
     this.syncMoonPoiTransforms(planetManager);
+    this.rebuildSpatialIndex();
+    this.recomputeEarliestRespawn();
     this.instancesDirty = true;
+  }
+
+  private recomputeEarliestRespawn(): void {
+    let earliest = Infinity;
+    for (let i = 0; i < this.pois.length; i++) {
+      const du = this.pois[i].depletedUntil;
+      if (du > this.lastGameElapsed && du < earliest) {
+        earliest = du;
+      }
+    }
+    this.earliestRespawnAt = earliest;
   }
 
   private syncMoonPoiTransforms(planetManager: PlanetTerrainManager): void {
@@ -792,16 +916,45 @@ export class PoiManager {
 
     if (this.forceDisabled) return;
 
-    this.syncMoonPoiTransforms(planetManager);
+    const moon = planetManager.getMoonState();
+    const moonCheckR = POI_VISIBILITY_RADIUS + moon.radius + 25;
+    const moonInRange =
+      focusPos.distanceToSquared(moon.center) <= moonCheckR * moonCheckR;
+
+    const respawnTriggered = gameElapsed >= this.earliestRespawnAt;
+    const movedEnough =
+      focusPos.distanceToSquared(this.lastUpdateFocusPos) >= 625;
+    const intervalElapsed = gameElapsed - this.lastInstanceRefreshTime >= 0.25;
+
+    if (
+      !this.instancesDirty &&
+      !respawnTriggered &&
+      !(moonInRange && intervalElapsed) &&
+      !(movedEnough && intervalElapsed)
+    ) {
+      return;
+    }
+
+    if (moonInRange) {
+      this.syncMoonPoiTransforms(planetManager);
+    }
+
+    if (respawnTriggered) {
+      this.recomputeEarliestRespawn();
+    }
+
+    this.lastUpdateFocusPos.copy(focusPos);
+    this.lastInstanceRefreshTime = gameElapsed;
+
+    this.collectSpatialCandidates(focusPos, POI_VISIBILITY_RADIUS);
 
     let crystalCount = 0;
     let wreckCount = 0;
     let ruinCount = 0;
     let depletedCount = 0;
-    let smokeCount = 0;
 
-    for (let i = 0; i < this.pois.length; i++) {
-      const p = this.pois[i];
+    for (let idx = 0; idx < this.queryCandidates.length; idx++) {
+      const p = this.pois[this.queryCandidates[idx]];
       const dx = p.wx - focusPos.x;
       const dy = p.wy - focusPos.y;
       const dz = p.wz - focusPos.z;
@@ -832,36 +985,6 @@ export class PoiManager {
           this.wreckMesh.setMatrixAt(wreckCount, _mat);
           wreckCount++;
         }
-
-        // Light rising smoke puffs above active wreck POIs when nearby
-        if (!this.effectsDisabled && distSq <= SMOKE_VISIBILITY_RADIUS_SQ) {
-          _smokeNorm.set(p.nx, p.ny, p.nz);
-          if (Math.abs(_smokeNorm.y) < 0.9) {
-            _smokeTangA.set(0, 1, 0);
-          } else {
-            _smokeTangA.set(1, 0, 0);
-          }
-          _smokeTangA.crossVectors(_smokeTangA, _smokeNorm).normalize();
-          _smokeTangB.crossVectors(_smokeNorm, _smokeTangA).normalize();
-
-          for (let k = 0; k < PUFFS_PER_WRECK; k++) {
-            if (smokeCount >= MAX_SMOKE_INSTANCES) break;
-            const phase = ((gameElapsed * 0.28 + k / PUFFS_PER_WRECK + (p.id % 5) * 0.13) % 1 + 1) % 1;
-            const rise = 0.75 + phase * 4.2;
-            const sway = Math.sin(gameElapsed * 1.4 + k * 1.9 + p.id) * (0.2 + phase * 0.5);
-            const swayB = Math.cos(gameElapsed * 1.1 + k * 2.3) * (0.15 + phase * 0.35);
-            _smokePos
-              .set(p.wx, p.wy, p.wz)
-              .addScaledVector(_smokeNorm, rise)
-              .addScaledVector(_smokeTangA, sway)
-              .addScaledVector(_smokeTangB, swayB);
-            const puffScale = (0.45 + phase * 0.85) * (1 - phase * 0.45) * p.scale;
-            _scaleVec.setScalar(Math.max(0.05, puffScale));
-            _mat.compose(_smokePos, _finalQuat, _scaleVec);
-            this.smokeMesh.setMatrixAt(smokeCount, _mat);
-            smokeCount++;
-          }
-        }
       } else {
         if (ruinCount < TOTAL_POI_COUNT) {
           this.ruinMesh.setMatrixAt(ruinCount, _mat);
@@ -886,11 +1009,44 @@ export class PoiManager {
     this.depletedMesh.visible = depletedCount > 0;
     if (depletedCount > 0) this.depletedMesh.instanceMatrix.needsUpdate = true;
 
-    this.smokeMesh.count = smokeCount;
-    this.smokeMesh.visible = smokeCount > 0;
-    if (smokeCount > 0) this.smokeMesh.instanceMatrix.needsUpdate = true;
-
     this.instancesDirty = false;
+  }
+
+  public fillNearbyWreckSmokeSources(
+    focusPos: THREE.Vector3,
+    gameElapsed: number,
+    maxDist: number,
+    outCoords: Float32Array,
+    outNormals: Float32Array,
+    outIds: Int32Array,
+    maxSources: number,
+  ): number {
+    if (this.forceDisabled || this.effectsDisabled || this.pois.length === 0) {
+      return 0;
+    }
+    this.collectSpatialCandidates(focusPos, maxDist);
+    const maxDistSq = maxDist * maxDist;
+    let count = 0;
+    for (let idx = 0; idx < this.queryCandidates.length; idx++) {
+      const p = this.pois[this.queryCandidates[idx]];
+      if (p.type !== 'wreck' || p.depletedUntil > gameElapsed) continue;
+      const dx = p.wx - focusPos.x;
+      const dy = p.wy - focusPos.y;
+      const dz = p.wz - focusPos.z;
+      if (dx * dx + dy * dy + dz * dz > maxDistSq) continue;
+
+      const off = count * 3;
+      outCoords[off] = p.wx;
+      outCoords[off + 1] = p.wy;
+      outCoords[off + 2] = p.wz;
+      outNormals[off] = p.nx;
+      outNormals[off + 1] = p.ny;
+      outNormals[off + 2] = p.nz;
+      outIds[count] = p.id;
+      count++;
+      if (count >= maxSources) break;
+    }
+    return count;
   }
 
   public queryNearestCollectible(
@@ -899,13 +1055,14 @@ export class PoiManager {
     gameElapsed: number,
     out: PoiQueryResult,
   ): void {
+    this.collectSpatialCandidates(pos, maxDist + 6);
     const maxDistSq = maxDist * maxDist;
     let bestId = -1;
     let bestType: PoiType = 'crystal';
     let bestDistSq = maxDistSq;
 
-    for (let i = 0; i < this.pois.length; i++) {
-      const p = this.pois[i];
+    for (let idx = 0; idx < this.queryCandidates.length; idx++) {
+      const p = this.pois[this.queryCandidates[idx]];
       if (p.depletedUntil > gameElapsed) continue;
       const dx = p.wx - pos.x;
       const dy = p.wy - pos.y;
@@ -936,9 +1093,12 @@ export class PoiManager {
     if (!poi || poi.depletedUntil > gameElapsed) return null;
 
     poi.depletedUntil = gameElapsed + POI_RESPAWN_SECONDS;
+    if (poi.depletedUntil < this.earliestRespawnAt) {
+      this.earliestRespawnAt = poi.depletedUntil;
+    }
     this.instancesDirty = true;
 
-    const roll = ((Math.sin(poi.seed * 0.001 + gameElapsed) + 1) * 0.5);
+    const roll = (Math.sin(poi.seed * 0.001 + gameElapsed) + 1) * 0.5;
     const amount = 2 + Math.min(3, Math.floor(roll * 4)); // 2..5
 
     if (poi.type === 'crystal') {
@@ -956,14 +1116,15 @@ export class PoiManager {
     maxDist: number,
     gameElapsed: number,
   ): readonly PoiHudCandidate[] {
+    this.collectSpatialCandidates(pos, maxDist);
     const maxDistSq = maxDist * maxDist;
     for (let i = 0; i < 3; i++) {
       this.hudCandidates[i].id = -1;
       this.hudCandidates[i].distance = Infinity;
     }
 
-    for (let i = 0; i < this.pois.length; i++) {
-      const p = this.pois[i];
+    for (let idx = 0; idx < this.queryCandidates.length; idx++) {
+      const p = this.pois[this.queryCandidates[idx]];
       if (p.depletedUntil > gameElapsed) continue;
       const dx = p.wx - pos.x;
       const dy = p.wy - pos.y;
@@ -1004,6 +1165,85 @@ export class PoiManager {
     slot.worldPos.set(p.wx, p.wy + 1.6, p.wz);
   }
 
+  public syncMoonPoiTransformsForSonar(planetManager: PlanetTerrainManager): void {
+    this.syncMoonPoiTransforms(planetManager);
+  }
+
+  public fillSonarCandidates(
+    pos: THREE.Vector3,
+    maxDist: number,
+    gameElapsed: number,
+  ): readonly PoiHudCandidate[] {
+    const maxDistSq = maxDist * maxDist;
+    const count = this.sonarCandidates.length;
+    for (let i = 0; i < count; i++) {
+      this.sonarCandidates[i].id = -1;
+      this.sonarCandidates[i].distance = Infinity;
+    }
+
+    for (let i = 0; i < this.pois.length; i++) {
+      const p = this.pois[i];
+      if (p.depletedUntil > gameElapsed) continue;
+      const dx = p.wx - pos.x;
+      const dy = p.wy - pos.y;
+      const dz = p.wz - pos.z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > maxDistSq) continue;
+
+      const d = Math.sqrt(d2);
+      if (d >= this.sonarCandidates[count - 1].distance) continue;
+
+      let insertAt = count - 1;
+      while (insertAt > 0 && d < this.sonarCandidates[insertAt - 1].distance) {
+        const src = this.sonarCandidates[insertAt - 1];
+        const dst = this.sonarCandidates[insertAt];
+        dst.id = src.id;
+        dst.type = src.type;
+        dst.distance = src.distance;
+        dst.worldPos.copy(src.worldPos);
+        insertAt--;
+      }
+      const target = this.sonarCandidates[insertAt];
+      target.id = p.id;
+      target.type = p.type;
+      target.distance = d;
+      target.worldPos.set(p.wx, p.wy + 1.6, p.wz);
+    }
+
+    return this.sonarCandidates;
+  }
+
+  public getPlanetRuinHints(): Array<{ poiId: number; sectorLabel: string }> {
+    const hints: Array<{ poiId: number; sectorLabel: string }> = [];
+    for (let i = 0; i < this.pois.length; i++) {
+      const p = this.pois[i];
+      if (p.body !== 'planet' || p.type !== 'ruin') continue;
+      const latDeg = Math.round(
+        THREE.MathUtils.radToDeg(Math.asin(THREE.MathUtils.clamp(p.dirY, -1, 1))),
+      );
+      const lonDeg = Math.round(
+        ((THREE.MathUtils.radToDeg(Math.atan2(p.dirX, p.dirZ)) % 360) + 360) % 360,
+      );
+      const ns = latDeg >= 0 ? 'N' : 'S';
+      hints.push({
+        poiId: p.id,
+        sectorLabel: `Setor ${ns}${Math.abs(latDeg)}°·${lonDeg}°`,
+      });
+    }
+    return hints;
+  }
+
+  public getPoiWorldPos(id: number, out: THREE.Vector3): boolean {
+    for (let i = 0; i < this.pois.length; i++) {
+      const p = this.pois[i];
+      if (p.id === id) {
+        out.set(p.wx, p.wy + 1.8, p.wz);
+        return true;
+      }
+    }
+    return false;
+  }
+
   public isDirty(): boolean {
     return this.instancesDirty;
   }
@@ -1018,11 +1258,9 @@ export class PoiManager {
     this.wreckGeo.dispose();
     this.ruinGeo.dispose();
     this.depletedGeo.dispose();
-    this.smokeGeo.dispose();
     this.crystalMat.dispose();
     this.wreckMat.dispose();
     this.ruinMat.dispose();
     this.depletedMat.dispose();
-    this.smokeMat.dispose();
   }
 }

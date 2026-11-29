@@ -310,6 +310,255 @@ export class SoundEngine {
     }
   }
 
+  public playTradeSell(): void {
+    this.unlock();
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const freqs = [587.33, 880, 1174.66];
+    for (let i = 0; i < freqs.length; i++) {
+      const t0 = now + i * 0.045;
+      const dur = 0.14;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(gain);
+      gain.connect(this.compressor);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
+  public playTradeBuy(): void {
+    this.unlock();
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const freqs = [440, 659.25];
+    for (let i = 0; i < freqs.length; i++) {
+      const t0 = now + i * 0.06;
+      const dur = 0.16;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.11, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(gain);
+      gain.connect(this.compressor);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
+  public playStationDoor(opening: boolean): void {
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const dur = 0.34;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(opening ? 140 : 210, now);
+    osc.frequency.exponentialRampToValueAtTime(opening ? 220 : 120, now + dur);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(420, now);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.075, now + 0.04);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+
+    osc.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.compressor);
+    osc.onended = () => {
+      osc.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + dur + 0.01);
+  }
+
+  public playMissionAccepted(): void {
+    this.unlock();
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const freqs = [523.25, 659.25, 783.99];
+    for (let i = 0; i < freqs.length; i++) {
+      const t0 = now + i * 0.05;
+      const dur = 0.14;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.09, t0 + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(gain);
+      gain.connect(this.compressor);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
+  public playMissionCompleted(): void {
+    this.unlock();
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const freqs = [523.25, 659.25, 783.99, 1046.5];
+    for (let i = 0; i < freqs.length; i++) {
+      const t0 = now + i * 0.065;
+      const dur = i === freqs.length - 1 ? 0.28 : 0.16;
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freqs[i], t0);
+
+      const gain = this.ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, t0);
+      gain.gain.linearRampToValueAtTime(0.11, t0 + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+
+      osc.connect(gain);
+      gain.connect(this.compressor);
+      osc.onended = () => {
+        osc.disconnect();
+        gain.disconnect();
+      };
+      osc.start(t0);
+      osc.stop(t0 + dur + 0.01);
+    }
+  }
+
+  public playSonarPing(): void {
+    this.unlock();
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+
+    // Primary resonant ping
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1320, now);
+    osc.frequency.exponentialRampToValueAtTime(1140, now + 0.42);
+
+    const gain = this.ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.linearRampToValueAtTime(0.16, now + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.48);
+
+    osc.connect(gain);
+    gain.connect(this.compressor);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(now);
+    osc.stop(now + 0.5);
+
+    // Subtle soft echo repeat
+    const echoT = now + 0.18;
+    const echoOsc = this.ctx.createOscillator();
+    echoOsc.type = 'sine';
+    echoOsc.frequency.setValueAtTime(1320, echoT);
+    echoOsc.frequency.exponentialRampToValueAtTime(1180, echoT + 0.28);
+
+    const echoGain = this.ctx.createGain();
+    echoGain.gain.setValueAtTime(0.0001, echoT);
+    echoGain.gain.linearRampToValueAtTime(0.05, echoT + 0.01);
+    echoGain.gain.exponentialRampToValueAtTime(0.0001, echoT + 0.32);
+
+    echoOsc.connect(echoGain);
+    echoGain.connect(this.compressor);
+    echoOsc.onended = () => {
+      echoOsc.disconnect();
+      echoGain.disconnect();
+    };
+    echoOsc.start(echoT);
+    echoOsc.stop(echoT + 0.34);
+  }
+
   public playImpact(severity = 0.6): void {
     this.unlock();
     if (

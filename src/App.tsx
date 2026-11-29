@@ -1,10 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BackpackModal } from './components/BackpackModal';
 import { BenchmarkOverlay } from './components/BenchmarkOverlay';
-import { ControlDock, TelemetryHeader } from './components/ControlOverlay';
+import {
+  ControlDock,
+  TelemetryHeader,
+  TelemetryHeaderHandle,
+} from './components/ControlOverlay';
 import { MobileControls } from './components/MobileControls';
 import { OffScreenHud, OffScreenHudHandle } from './components/OffScreenHud';
-import { INVENTORY_CAPACITY, MAX_FUEL, MAX_HULL, ResourceId } from './engine/economy';
+import { StoreModal, StoreTab } from './components/StoreModal';
+import {
+  INVENTORY_CAPACITY,
+  MAX_FUEL,
+  MAX_HULL,
+  ResourceId,
+  StationMission,
+  UpgradeId,
+} from './engine/economy';
 import { FlightEngine, VirtualInputs } from './engine/FlightEngine';
 import {
   BenchmarkProgress,
@@ -73,6 +85,9 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   landHint: '',
   collectAvailable: false,
   collectLabel: '',
+  nearStationInteract: false,
+  stationInteractKiosk: 'merchant',
+  stationInteractLabel: '',
   player: {
     credits: 0,
     inventory: { crystal: 0, scrap: 0, fiber: 0, relic: 0 },
@@ -83,7 +98,23 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     hull: MAX_HULL,
     maxHull: MAX_HULL,
     reserveMode: false,
-    upgrades: { tankLevel: 0, hullLevel: 0, cargoLevel: 0 },
+    stationDiscovered: false,
+    reputationPoints: 0,
+    reputationLevel: 0,
+    reputationTitle: 'Visitante',
+    reputationNextPoints: 30,
+    missionRefreshSeed: 0,
+    activeMissions: [],
+    completedOfferIds: [],
+    upgrades: {
+      tankLevel: 0,
+      hullLevel: 0,
+      cargoLevel: 0,
+      turboLevel: 0,
+      engineLevel: 0,
+      collectorLevel: 0,
+      sonarLevel: 0,
+    },
   },
   indicator: {
     active: false,
@@ -234,6 +265,7 @@ export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FlightEngine | null>(null);
   const hudRef = useRef<OffScreenHudHandle | null>(null);
+  const telemetryHeaderRef = useRef<TelemetryHeaderHandle | null>(null);
   const captureTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const toastIdRef = useRef(0);
@@ -261,6 +293,8 @@ export default function App() {
   // Settings drawer starts closed so the viewport is clean; opened via Gear icon (or H)
   const [dockOpen, setDockOpen] = useState<boolean>(false);
   const [backpackOpen, setBackpackOpen] = useState<boolean>(false);
+  const [storeOpen, setStoreOpen] = useState<boolean>(false);
+  const [storeInitialTab, setStoreInitialTab] = useState<StoreTab>('sell');
   const [activeSliderId, setActiveSliderId] = useState<string | null>(null);
 
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -315,8 +349,38 @@ export default function App() {
 
     const engine = new FlightEngine(mountEl, initialSettings.config, {
       onTelemetry: (snap) => setTelemetry(snap),
+      onFuelHullFrame: (fuel, maxFuel, hull, maxHull, reserveMode) =>
+        telemetryHeaderRef.current?.updateFuelHull(
+          fuel,
+          maxFuel,
+          hull,
+          maxHull,
+          reserveMode,
+        ),
       onIndicatorFrame: (ind) => hudRef.current?.updateIndicator(ind),
+      onShipIndicatorFrame: (ind) => hudRef.current?.updateShipIndicator(ind),
+      onStationIndicatorFrame: (ind) =>
+        hudRef.current?.updateStationIndicator(ind),
+      onStationPromptFrame: (prompt) =>
+        hudRef.current?.updateStationPrompt(prompt),
+      onMissionMarkerFrame: (marker) =>
+        hudRef.current?.updateMissionMarker(marker),
+      onOpenStoreRequested: (initialTab) => {
+        setStoreInitialTab(initialTab);
+        setBackpackOpen(false);
+        setDockOpen(false);
+        setStoreOpen(true);
+      },
       onPoiMarkersFrame: (markers) => hudRef.current?.updatePoiMarkers(markers),
+      onSonarMarkersFrame: (markers, alpha) =>
+        hudRef.current?.updateSonarMarkers(markers, alpha),
+      onSonarHudFrame: (sonar) => {
+        hudRef.current?.updateSonarHud(sonar);
+        telemetryHeaderRef.current?.updateSonarCooldown(
+          sonar.cooldownProgress,
+          sonar.cooldownSec,
+        );
+      },
       onCollectHudFrame: (collect) => hudRef.current?.updateCollectHud(collect),
       onHudToast: (toast) => {
         const id = ++toastIdRef.current;
@@ -405,6 +469,10 @@ export default function App() {
   }, [dockOpen]);
 
   useEffect(() => {
+    engineRef.current?.setSimulationPaused(storeOpen);
+  }, [storeOpen]);
+
+  useEffect(() => {
     if (isFirstSaveEffectRef.current) {
       isFirstSaveEffectRef.current = false;
       return;
@@ -466,12 +534,18 @@ export default function App() {
       ) {
         return;
       }
+      if (e.code === 'Escape') {
+        setStoreOpen(false);
+        setBackpackOpen(false);
+        return;
+      }
+      if (storeOpen) {
+        return;
+      }
       if (e.code === 'KeyH') {
         if (!benchmarkActive) setDockOpen((prev) => !prev);
       } else if (e.code === 'KeyB' || e.code === 'KeyI') {
         if (!benchmarkActive) setBackpackOpen((prev) => !prev);
-      } else if (e.code === 'Escape') {
-        setBackpackOpen(false);
       } else if (e.code === 'KeyT') {
         if (!benchmarkActive) handleToggleTargetLock();
       } else if (e.code === 'KeyM') {
@@ -480,7 +554,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [benchmarkActive, handleToggleTargetLock, handleToggleMute]);
+  }, [benchmarkActive, storeOpen, handleToggleTargetLock, handleToggleMute]);
 
   const handleRequestLandscapeFullscreen = useCallback(async () => {
     try {
@@ -637,6 +711,10 @@ export default function App() {
     engineRef.current?.toggleDampeners();
   }, []);
 
+  const handleTriggerSonar = useCallback(() => {
+    engineRef.current?.triggerSonar();
+  }, []);
+
   const handleToggleBackpack = useCallback(() => {
     if (benchmarkActive) return;
     setBackpackOpen((prev) => !prev);
@@ -665,10 +743,56 @@ export default function App() {
   const handleNewGame = useCallback(() => {
     engineRef.current?.resetNewGame();
     setBackpackOpen(false);
+    setStoreOpen(false);
+  }, []);
+
+  const handleInteractStation = useCallback(() => {
+    if (benchmarkActive) return;
+    engineRef.current?.interactCurrentStationKiosk();
+  }, [benchmarkActive]);
+
+  const handleCloseStore = useCallback(() => {
+    setStoreOpen(false);
+  }, []);
+
+  const handleSellAtStation = useCallback((id: ResourceId, amount?: number) => {
+    engineRef.current?.sellResourceAtStation(id, amount);
+  }, []);
+
+  const handleSellAllAtStation = useCallback(() => {
+    engineRef.current?.sellAllResourcesAtStation();
+  }, []);
+
+  const handleBuyUpgrade = useCallback((id: UpgradeId) => {
+    engineRef.current?.buyUpgrade(id);
+  }, []);
+
+  const handleBuyRefuel = useCallback(() => {
+    engineRef.current?.buyRefuelService();
+  }, []);
+
+  const handleBuyRepair = useCallback(() => {
+    engineRef.current?.buyRepairService();
+  }, []);
+
+  const handleAcceptMission = useCallback((offer: StationMission) => {
+    engineRef.current?.acceptMission(offer);
+  }, []);
+
+  const handleTurnInMission = useCallback((missionId: string) => {
+    engineRef.current?.turnInMission(missionId);
+  }, []);
+
+  const handleAbandonMission = useCallback((missionId: string) => {
+    engineRef.current?.abandonMission(missionId);
   }, []);
 
   const handleDebugAddCredits = useCallback(() => {
-    engineRef.current?.debugAddCredits();
+    engineRef.current?.debugAddCredits(100);
+  }, []);
+
+  const handleDebugAddCredits500 = useCallback(() => {
+    engineRef.current?.debugAddCredits(500);
   }, []);
 
   const handleDebugFillInventory = useCallback(() => {
@@ -679,9 +803,32 @@ export default function App() {
     engineRef.current?.debugDamageHull();
   }, []);
 
+  const handleDebugCompleteActiveMission = useCallback(() => {
+    engineRef.current?.debugCompleteActiveMission();
+  }, []);
+
   const handleTeleportNearestPoi = useCallback(() => {
     engineRef.current?.teleportToNearestPoi();
   }, []);
+
+  const handleTeleportToStationPlatform1 = useCallback(() => {
+    engineRef.current?.teleportToStationPlatform1();
+  }, []);
+
+  const handleTeleportToStationConcourse = useCallback(() => {
+    engineRef.current?.teleportToStationConcourse();
+  }, []);
+
+  const missionOffers = useMemo(() => {
+    if (!storeOpen) return [];
+    void telemetry.player.missionRefreshSeed;
+    void telemetry.player.completedOfferIds.length;
+    return engineRef.current?.getMissionOffers() ?? [];
+  }, [
+    storeOpen,
+    telemetry.player.missionRefreshSeed,
+    telemetry.player.completedOfferIds.length,
+  ]);
 
   const isDraggingSlider = activeSliderId !== null;
   const hideTopHud =
@@ -723,7 +870,7 @@ export default function App() {
         }`}
       >
         <MobileControls
-          visible={isTouchDevice && !benchmarkActive}
+          visible={isTouchDevice && !benchmarkActive && !storeOpen}
           playerMode={telemetry.playerMode}
           characterCamera={config.characterCamera}
           jetpackEnabled={telemetry.jetpackEnabled}
@@ -733,9 +880,13 @@ export default function App() {
           canLand={telemetry.canLand}
           collectAvailable={telemetry.collectAvailable}
           collectLabel={telemetry.collectLabel}
+          nearStationInteract={telemetry.nearStationInteract}
+          stationInteractKiosk={telemetry.stationInteractKiosk}
+          stationInteractLabel={telemetry.stationInteractLabel}
           isPortraitMobile={isPortraitMobile && isTouchDevice && !benchmarkActive}
           portraitDismissed={portraitDismissed}
           showSettingsFallback={hideTopHud && !dockOpen && !benchmarkActive}
+          onInteractStation={handleInteractStation}
           onOpenDock={handleToggleDock}
           onDismissPortrait={handleDismissPortrait}
           onRequestLandscapeFullscreen={handleRequestLandscapeFullscreen}
@@ -750,6 +901,7 @@ export default function App() {
 
       {!hideTopHud && benchmarkProgress?.kind !== 'descent' && (
         <TelemetryHeader
+          ref={telemetryHeaderRef}
           telemetry={telemetry}
           showFps={config.showFps}
           dockOpen={dockOpen}
@@ -769,11 +921,12 @@ export default function App() {
           onToggleJetpack={handleToggleJetpack}
           onToggleDampeners={handleToggleDampeners}
           onToggleLanding={handleToggleLanding}
+          onTriggerSonar={handleTriggerSonar}
         />
       )}
 
       <BackpackModal
-        open={backpackOpen && !benchmarkActive}
+        open={backpackOpen && !benchmarkActive && !storeOpen}
         player={telemetry.player}
         playerMode={telemetry.playerMode}
         landingState={telemetry.landingState}
@@ -784,10 +937,26 @@ export default function App() {
         onRepairHull={handleRepairHull}
       />
 
+      <StoreModal
+        open={storeOpen && !benchmarkActive}
+        initialTab={storeInitialTab}
+        player={telemetry.player}
+        missionOffers={missionOffers}
+        onClose={handleCloseStore}
+        onSellResource={handleSellAtStation}
+        onSellAll={handleSellAllAtStation}
+        onBuyUpgrade={handleBuyUpgrade}
+        onBuyRefuel={handleBuyRefuel}
+        onBuyRepair={handleBuyRepair}
+        onAcceptMission={handleAcceptMission}
+        onTurnInMission={handleTurnInMission}
+        onAbandonMission={handleAbandonMission}
+      />
+
       <ControlDock
         config={config}
         diagnostics={diagnostics}
-        dockOpen={dockOpen && !benchmarkActive}
+        dockOpen={dockOpen && !benchmarkActive && !storeOpen}
         activeSliderId={activeSliderId}
         autoQuality={autoQuality}
         qualityLevel={telemetry.qualityLevel}
@@ -815,9 +984,13 @@ export default function App() {
         onResetDefaults={handleResetDefaults}
         onNewGame={handleNewGame}
         onDebugAddCredits={handleDebugAddCredits}
+        onDebugAddCredits500={handleDebugAddCredits500}
         onDebugFillInventory={handleDebugFillInventory}
         onDebugDamageHull={handleDebugDamageHull}
+        onDebugCompleteActiveMission={handleDebugCompleteActiveMission}
         onTeleportNearestPoi={handleTeleportNearestPoi}
+        onTeleportToStationPlatform1={handleTeleportToStationPlatform1}
+        onTeleportToStationConcourse={handleTeleportToStationConcourse}
       />
 
       <BenchmarkOverlay

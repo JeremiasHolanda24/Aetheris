@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -13,6 +13,7 @@ import {
   Minimize2,
   Orbit,
   Play,
+  Radio,
   RotateCcw,
   Settings,
   Shield,
@@ -51,205 +52,347 @@ interface TelemetryHeaderProps {
   onToggleJetpack: () => void;
   onToggleDampeners: () => void;
   onToggleLanding: () => void;
+  onTriggerSonar: () => void;
 }
 
-export const TelemetryHeader: React.FC<TelemetryHeaderProps> = React.memo(
-  ({
-    telemetry,
-    showFps,
-    dockOpen,
-    backpackOpen,
-    isFullscreen,
-    isTouchDevice,
-    targetLocked,
-    isMuted,
-    dimmed,
-    hideFuelHullBars = false,
-    onToggleDock,
-    onToggleBackpack,
-    onToggleFullscreen,
-    onToggleTargetLock,
-    onToggleMute,
-    onToggleCharacterCamera,
-    onToggleJetpack,
-    onToggleDampeners,
-    onToggleLanding,
-  }) => (
-    <header
-      className={`pointer-events-none fixed top-2.5 sm:top-4 left-0 right-0 z-30 flex flex-wrap items-center justify-between gap-2 transition-opacity duration-150 ${
-        dimmed ? 'opacity-20' : 'opacity-100'
-      }`}
-      style={{
-        paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
-        paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
-      }}
-    >
-      <div className="pointer-events-auto bg-[#090c16]/90 border border-white/10 rounded-lg px-3 py-1.5 sm:px-4 sm:py-2 flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1">
-        {(() => {
-          const maxRef = telemetry.playerMode === 'character' ? 30 : 120;
-          const barRatio = Math.min(1, Math.max(0, telemetry.speed / maxRef));
-          const totalSegs = 12;
-          const filledSegs = Math.round(barRatio * totalSegs);
-          return (
-            <div
-              className="flex items-center gap-2 shrink-0"
-              aria-label={`Velocidade ${Math.round(telemetry.speed)} metros por segundo`}
-            >
-              <div className="flex items-center gap-[2.5px]" aria-hidden="true">
-                {Array.from({ length: totalSegs }, (_, idx) => {
-                  const filled = idx < filledSegs;
-                  const segClass = filled
-                    ? idx >= 9
-                      ? 'bg-amber-500'
-                      : telemetry.isBoosting
-                        ? 'bg-amber-400'
-                        : 'bg-sky-400'
-                    : 'bg-slate-400/20';
-                  return (
-                    <span
-                      key={idx}
-                      className={`block w-[4px] sm:w-[5px] h-3 sm:h-3.5 ${segClass}`}
-                    />
-                  );
-                })}
-              </div>
-              <span className="text-[11px] sm:text-xs font-mono-tabular text-slate-300">
-                <strong className="text-slate-100 font-medium">
-                  {Math.round(telemetry.speed)}
-                </strong>{' '}
-                m/s
-              </span>
-            </div>
-          );
-        })()}
-        <span className="text-slate-600" aria-hidden="true">
-          ·
-        </span>
-        {/* Turbo, Fuel & Hull Bars */}
-        {telemetry.playerMode === 'ship' && (
-          <>
-            <div
-              className="flex items-center gap-1.5 shrink-0"
-              title="Carga do Turbo (Espaço / Shift)"
-              aria-label={`Carga do turbo ${Math.round(telemetry.turboCharge * 100)} por cento`}
-            >
-              <Flame
-                className={`w-3.5 h-3.5 ${
-                  telemetry.turboExhausted
-                    ? 'text-rose-400'
-                    : telemetry.isBoosting
-                      ? 'text-amber-300'
-                      : 'text-amber-400/80'
-                }`}
-              />
-              <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
+export interface TelemetryHeaderHandle {
+  updateFuelHull: (
+    fuel: number,
+    maxFuel: number,
+    hull: number,
+    maxHull: number,
+    reserveMode: boolean,
+  ) => void;
+  updateSonarCooldown: (cooldownProgress: number, cooldownSec: number) => void;
+}
+
+const SONAR_RING_CIRCUMFERENCE = 2 * Math.PI * 14;
+
+export const TelemetryHeader = React.memo(
+  React.forwardRef<TelemetryHeaderHandle, TelemetryHeaderProps>(
+    (
+      {
+        telemetry,
+        showFps,
+        dockOpen,
+        backpackOpen,
+        isFullscreen,
+        isTouchDevice,
+        targetLocked,
+        isMuted,
+        dimmed,
+        hideFuelHullBars = false,
+        onToggleDock,
+        onToggleBackpack,
+        onToggleFullscreen,
+        onToggleTargetLock,
+        onToggleMute,
+        onToggleCharacterCamera,
+        onToggleJetpack,
+        onToggleDampeners,
+        onToggleLanding,
+        onTriggerSonar,
+      },
+      ref,
+    ) => {
+      const fuelWrapRef = useRef<HTMLDivElement | null>(null);
+      const fuelIconWrapRef = useRef<HTMLSpanElement | null>(null);
+      const fuelBarRef = useRef<HTMLDivElement | null>(null);
+      const fuelResRef = useRef<HTMLSpanElement | null>(null);
+
+      const hullWrapRef = useRef<HTMLDivElement | null>(null);
+      const hullIconWrapRef = useRef<HTMLSpanElement | null>(null);
+      const hullBarRef = useRef<HTMLDivElement | null>(null);
+
+      const sonarBtnRef = useRef<HTMLButtonElement | null>(null);
+      const sonarRingRef = useRef<SVGCircleElement | null>(null);
+      const sonarTextRef = useRef<HTMLSpanElement | null>(null);
+      const lastSonarReadyRef = useRef<boolean>(true);
+      const lastSonarOffsetRef = useRef<number>(-1);
+      const lastSonarSecRef = useRef<number>(-1);
+
+      const lastFuelPctRef = useRef<number>(-1);
+      const lastFuelTierRef = useRef<number>(-1);
+      const lastHullPctRef = useRef<number>(-1);
+      const lastHullTierRef = useRef<number>(-1);
+
+      const applyFuelHullDom = (
+        fuel: number,
+        maxFuel: number,
+        hull: number,
+        maxHull: number,
+        reserveMode: boolean,
+      ) => {
+        const fuelPct = Math.round(
+          Math.min(100, Math.max(0, (fuel / Math.max(maxFuel, 0.001)) * 100)),
+        );
+        const fuelTier = reserveMode ? 2 : fuelPct < 25 ? 1 : 0;
+        if (fuelPct !== lastFuelPctRef.current) {
+          lastFuelPctRef.current = fuelPct;
+          if (fuelBarRef.current) {
+            fuelBarRef.current.style.width = `${fuelPct}%`;
+          }
+          if (fuelWrapRef.current) {
+            fuelWrapRef.current.title = `Combustível ${fuelPct}%`;
+          }
+        }
+        if (fuelTier !== lastFuelTierRef.current) {
+          lastFuelTierRef.current = fuelTier;
+          const iconColor =
+            fuelTier === 2
+              ? '#fb7185'
+              : fuelTier === 1
+                ? '#fcd34d'
+                : '#22d3ee';
+          const barColor =
+            fuelTier === 2
+              ? '#f43f5e'
+              : fuelTier === 1
+                ? '#fbbf24'
+                : '#22d3ee';
+          if (fuelIconWrapRef.current) {
+            fuelIconWrapRef.current.style.color = iconColor;
+          }
+          if (fuelBarRef.current) {
+            fuelBarRef.current.style.backgroundColor = barColor;
+          }
+          if (fuelResRef.current) {
+            fuelResRef.current.style.display = fuelTier === 2 ? 'inline' : 'none';
+          }
+        }
+
+        const hullPct = Math.round(
+          Math.min(100, Math.max(0, (hull / Math.max(maxHull, 0.001)) * 100)),
+        );
+        const hullTier = hullPct < 35 ? 2 : hullPct < 65 ? 1 : 0;
+        if (hullPct !== lastHullPctRef.current) {
+          lastHullPctRef.current = hullPct;
+          if (hullBarRef.current) {
+            hullBarRef.current.style.width = `${hullPct}%`;
+          }
+          if (hullWrapRef.current) {
+            hullWrapRef.current.title = `Casco ${hullPct}%`;
+          }
+        }
+        if (hullTier !== lastHullTierRef.current) {
+          lastHullTierRef.current = hullTier;
+          const iconColor =
+            hullTier === 2
+              ? '#fb7185'
+              : hullTier === 1
+                ? '#fcd34d'
+                : '#34d399';
+          const barColor =
+            hullTier === 2
+              ? '#f43f5e'
+              : hullTier === 1
+                ? '#fbbf24'
+                : '#34d399';
+          if (hullIconWrapRef.current) {
+            hullIconWrapRef.current.style.color = iconColor;
+          }
+          if (hullBarRef.current) {
+            hullBarRef.current.style.backgroundColor = barColor;
+          }
+        }
+      };
+
+      useImperativeHandle(ref, () => ({
+        updateFuelHull: applyFuelHullDom,
+        updateSonarCooldown: (cooldownProgress: number, cooldownSec: number) => {
+          const clamped = Math.min(1, Math.max(0, cooldownProgress));
+          const ready = clamped >= 0.999 && cooldownSec <= 0.05;
+          const offsetBucket = Math.round(
+            SONAR_RING_CIRCUMFERENCE * (1 - clamped) * 2,
+          ) / 2;
+
+          if (sonarRingRef.current && offsetBucket !== lastSonarOffsetRef.current) {
+            lastSonarOffsetRef.current = offsetBucket;
+            sonarRingRef.current.style.strokeDashoffset = `${offsetBucket.toFixed(1)}`;
+          }
+
+          if (ready !== lastSonarReadyRef.current) {
+            lastSonarReadyRef.current = ready;
+            if (sonarBtnRef.current) {
+              sonarBtnRef.current.style.borderColor = ready
+                ? 'rgba(34, 211, 238, 0.45)'
+                : 'rgba(148, 163, 184, 0.25)';
+              sonarBtnRef.current.style.color = ready ? '#a5f3fc' : '#94a3b8';
+            }
+            if (sonarRingRef.current) {
+              sonarRingRef.current.style.stroke = ready ? '#22d3ee' : '#38bdf8';
+              sonarRingRef.current.style.opacity = ready ? '0.9' : '0.85';
+            }
+          }
+
+          const secCeil = ready ? 0 : Math.max(1, Math.ceil(cooldownSec));
+          if (sonarTextRef.current && secCeil !== lastSonarSecRef.current) {
+            lastSonarSecRef.current = secCeil;
+            sonarTextRef.current.textContent = secCeil > 0 ? `${secCeil}s` : 'Sonar';
+          }
+        },
+      }));
+
+      useEffect(() => {
+        if (hideFuelHullBars) {
+          lastFuelPctRef.current = -1;
+          lastFuelTierRef.current = -1;
+          lastHullPctRef.current = -1;
+          lastHullTierRef.current = -1;
+          return;
+        }
+        applyFuelHullDom(
+          telemetry.player.fuel,
+          telemetry.player.maxFuel,
+          telemetry.player.hull,
+          telemetry.player.maxHull,
+          telemetry.player.reserveMode,
+        );
+      }, [
+        hideFuelHullBars,
+        telemetry.player.fuel,
+        telemetry.player.maxFuel,
+        telemetry.player.hull,
+        telemetry.player.maxHull,
+        telemetry.player.reserveMode,
+      ]);
+
+      return (
+        <header
+          className={`pointer-events-none fixed top-2.5 sm:top-4 left-0 right-0 z-30 flex flex-wrap items-center justify-between gap-2 transition-opacity duration-150 ${
+            dimmed ? 'opacity-20' : 'opacity-100'
+          }`}
+          style={{
+            paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+            paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+          }}
+        >
+          <div className="pointer-events-auto bg-[#090c16]/90 border border-white/10 rounded-lg px-3 py-1.5 sm:px-4 sm:py-2 flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1">
+            {(() => {
+              const maxRef = telemetry.playerMode === 'character' ? 30 : 120;
+              const barRatio = Math.min(1, Math.max(0, telemetry.speed / maxRef));
+              const totalSegs = 12;
+              const filledSegs = Math.round(barRatio * totalSegs);
+              return (
                 <div
-                  className={`h-full transition-[width] duration-75 ${
-                    telemetry.turboExhausted
-                      ? 'bg-rose-500'
-                      : telemetry.isBoosting
-                        ? 'bg-amber-300'
-                        : 'bg-amber-400'
-                  }`}
-                  style={{
-                    width: `${Math.round(
-                      Math.min(1, Math.max(0, telemetry.turboCharge)) * 100,
-                    )}%`,
-                  }}
-                />
-              </div>
-            </div>
+                  className="flex items-center gap-2 shrink-0"
+                  aria-label={`Velocidade ${Math.round(telemetry.speed)} metros por segundo`}
+                >
+                  <div className="flex items-center gap-[2.5px]" aria-hidden="true">
+                    {Array.from({ length: totalSegs }, (_, idx) => {
+                      const filled = idx < filledSegs;
+                      const segClass = filled
+                        ? idx >= 9
+                          ? 'bg-amber-500'
+                          : telemetry.isBoosting
+                            ? 'bg-amber-400'
+                            : 'bg-sky-400'
+                        : 'bg-slate-400/20';
+                      return (
+                        <span
+                          key={idx}
+                          className={`block w-[4px] sm:w-[5px] h-3 sm:h-3.5 ${segClass}`}
+                        />
+                      );
+                    })}
+                  </div>
+                  <span className="text-[11px] sm:text-xs font-mono-tabular text-slate-300">
+                    <strong className="text-slate-100 font-medium">
+                      {Math.round(telemetry.speed)}
+                    </strong>{' '}
+                    m/s
+                  </span>
+                </div>
+              );
+            })()}
             <span className="text-slate-600" aria-hidden="true">
               ·
             </span>
-          </>
-        )}
-        {!hideFuelHullBars && (() => {
-          const fuelPct = Math.round(
-            Math.min(
-              100,
-              Math.max(
-                0,
-                (telemetry.player.fuel / telemetry.player.maxFuel) * 100,
-              ),
-            ),
-          );
-          const hullPct = Math.round(
-            Math.min(
-              100,
-              Math.max(
-                0,
-                (telemetry.player.hull / telemetry.player.maxHull) * 100,
-              ),
-            ),
-          );
-          return (
-            <>
-              <div
-                className="flex items-center gap-1.5 shrink-0"
-                title={`Combustível ${fuelPct}%`}
-                aria-label={`Combustível ${fuelPct} por cento`}
-              >
-                <Fuel
-                  className={`w-3.5 h-3.5 ${
-                    telemetry.player.reserveMode
-                      ? 'text-rose-400'
-                      : fuelPct < 25
-                        ? 'text-amber-300'
-                        : 'text-cyan-400'
-                  }`}
-                />
-                <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
-                  <div
-                    className={`h-full transition-[width] duration-150 ${
-                      telemetry.player.reserveMode
-                        ? 'bg-rose-500'
-                        : fuelPct < 25
-                          ? 'bg-amber-400'
-                          : 'bg-cyan-400'
+            {/* Turbo, Fuel & Hull Bars */}
+            {telemetry.playerMode === 'ship' && (
+              <>
+                <div
+                  className="flex items-center gap-1.5 shrink-0"
+                  title="Carga do Turbo (Espaço / Shift)"
+                  aria-label={`Carga do turbo ${Math.round(telemetry.turboCharge * 100)} por cento`}
+                >
+                  <Flame
+                    className={`w-3.5 h-3.5 ${
+                      telemetry.turboExhausted
+                        ? 'text-rose-400'
+                        : telemetry.isBoosting
+                          ? 'text-amber-300'
+                          : 'text-amber-400/80'
                     }`}
-                    style={{ width: `${fuelPct}%` }}
                   />
+                  <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
+                    <div
+                      className={`h-full transition-[width] duration-75 ${
+                        telemetry.turboExhausted
+                          ? 'bg-rose-500'
+                          : telemetry.isBoosting
+                            ? 'bg-amber-300'
+                            : 'bg-amber-400'
+                      }`}
+                      style={{
+                        width: `${Math.round(
+                          Math.min(1, Math.max(0, telemetry.turboCharge)) * 100,
+                        )}%`,
+                      }}
+                    />
+                  </div>
                 </div>
-                {telemetry.player.reserveMode && (
-                  <span className="text-[9px] font-semibold font-mono-tabular text-rose-400">
+                <span className="text-slate-600" aria-hidden="true">
+                  ·
+                </span>
+              </>
+            )}
+            {!hideFuelHullBars && (
+              <>
+                <div
+                  ref={fuelWrapRef}
+                  className="flex items-center gap-1.5 shrink-0"
+                  title="Combustível"
+                >
+                  <span ref={fuelIconWrapRef} style={{ color: '#22d3ee' }}>
+                    <Fuel className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
+                    <div
+                      ref={fuelBarRef}
+                      className="h-full"
+                      style={{ width: '100%', backgroundColor: '#22d3ee' }}
+                    />
+                  </div>
+                  <span
+                    ref={fuelResRef}
+                    style={{ display: 'none' }}
+                    className="text-[9px] font-semibold font-mono-tabular text-rose-400"
+                  >
                     RES
                   </span>
-                )}
-              </div>
-              <div
-                className="flex items-center gap-1.5 shrink-0"
-                title={`Casco ${hullPct}%`}
-                aria-label={`Casco ${hullPct} por cento`}
-              >
-                <Shield
-                  className={`w-3.5 h-3.5 ${
-                    hullPct < 35
-                      ? 'text-rose-400'
-                      : hullPct < 65
-                        ? 'text-amber-300'
-                        : 'text-emerald-400'
-                  }`}
-                />
-                <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
-                  <div
-                    className={`h-full transition-[width] duration-150 ${
-                      hullPct < 35
-                        ? 'bg-rose-500'
-                        : hullPct < 65
-                          ? 'bg-amber-400'
-                          : 'bg-emerald-400'
-                    }`}
-                    style={{ width: `${hullPct}%` }}
-                  />
                 </div>
-              </div>
-              <span className="text-slate-600" aria-hidden="true">
-                ·
-              </span>
-            </>
-          );
-        })()}
+                <div
+                  ref={hullWrapRef}
+                  className="flex items-center gap-1.5 shrink-0"
+                  title="Casco"
+                >
+                  <span ref={hullIconWrapRef} style={{ color: '#34d399' }}>
+                    <Shield className="w-3.5 h-3.5" />
+                  </span>
+                  <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
+                    <div
+                      ref={hullBarRef}
+                      className="h-full"
+                      style={{ width: '100%', backgroundColor: '#34d399' }}
+                    />
+                  </div>
+                </div>
+                <span className="text-slate-600" aria-hidden="true">
+                  ·
+                </span>
+              </>
+            )}
         <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-2.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-300 font-mono-tabular">
           <span>
             ALT{' '}
@@ -387,6 +530,59 @@ export const TelemetryHeader: React.FC<TelemetryHeaderProps> = React.memo(
         </button>
 
         <button
+          ref={sonarBtnRef}
+          type="button"
+          onClick={(e) => {
+            e.currentTarget.blur();
+            onTriggerSonar();
+          }}
+          className={
+            isTouchDevice
+              ? 'relative w-[38px] h-[38px] rounded-full border bg-[#090c16]/90 text-cyan-200 border-cyan-400/45 whitespace-nowrap shrink-0 flex items-center justify-center cursor-pointer transition-colors'
+              : 'relative min-h-[38px] px-2.5 py-1.5 text-xs font-medium rounded-lg border bg-[#090c16]/90 text-cyan-200 border-cyan-400/45 hover:border-cyan-300/75 whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer transition-colors'
+          }
+          aria-label="Acionar Sonar"
+          title="Acionar Sonar (Q)"
+        >
+          <span className="relative w-6 h-6 flex items-center justify-center shrink-0">
+            <svg
+              width="24"
+              height="24"
+              viewBox="0 0 34 34"
+              className="absolute inset-0 -rotate-90 pointer-events-none"
+              aria-hidden="true"
+            >
+              <circle
+                cx="17"
+                cy="17"
+                r="14"
+                fill="none"
+                stroke="rgba(148,163,184,0.22)"
+                strokeWidth="2.5"
+              />
+              <circle
+                ref={sonarRingRef}
+                cx="17"
+                cy="17"
+                r="14"
+                fill="none"
+                stroke="#22d3ee"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeDasharray={SONAR_RING_CIRCUMFERENCE.toFixed(1)}
+                strokeDashoffset="0"
+              />
+            </svg>
+            <Radio className="w-3.5 h-3.5 text-cyan-300" />
+          </span>
+          {!isTouchDevice && (
+            <span ref={sonarTextRef} className="font-mono-tabular">
+              Sonar
+            </span>
+          )}
+        </button>
+
+        <button
           type="button"
           onClick={onToggleFullscreen}
           className="min-h-[38px] px-3 py-1.5 text-xs font-medium rounded-lg border bg-[#090c16]/90 text-slate-200 border-white/10 hover:border-white/25 transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
@@ -442,8 +638,10 @@ export const TelemetryHeader: React.FC<TelemetryHeaderProps> = React.memo(
             {telemetry.fps} FPS
           </span>
         )}
-      </div>
-    </header>
+        </div>
+      </header>
+      );
+    },
   ),
 );
 
@@ -480,9 +678,13 @@ interface ControlDockProps {
   onResetDefaults: () => void;
   onNewGame: () => void;
   onDebugAddCredits: () => void;
+  onDebugAddCredits500: () => void;
   onDebugFillInventory: () => void;
   onDebugDamageHull: () => void;
+  onDebugCompleteActiveMission: () => void;
   onTeleportNearestPoi: () => void;
+  onTeleportToStationPlatform1: () => void;
+  onTeleportToStationConcourse: () => void;
 }
 
 type DockTab = 'flight' | 'planet' | 'backdrop' | 'camera';
@@ -577,9 +779,13 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
     onResetDefaults,
     onNewGame,
     onDebugAddCredits,
+    onDebugAddCredits500,
     onDebugFillInventory,
     onDebugDamageHull,
+    onDebugCompleteActiveMission,
     onTeleportNearestPoi,
+    onTeleportToStationPlatform1,
+    onTeleportToStationConcourse,
   }) => {
     const [activeTab, setActiveTab] = useState<DockTab>('flight');
     const [confirmNewGame, setConfirmNewGame] = useState(false);
@@ -1036,6 +1242,24 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                       <button
                         type="button"
                         disabled={benchmarkActive}
+                        onClick={onTeleportToStationPlatform1}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-violet-500/20 text-violet-200 border-violet-400/45 hover:bg-violet-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Orbit className="w-3 h-3" />
+                        <span>Teleportar para a plataforma 1</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={benchmarkActive}
+                        onClick={onTeleportToStationConcourse}
+                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-teal-500/20 text-teal-200 border-teal-400/45 hover:bg-teal-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
+                      >
+                        <Orbit className="w-3 h-3" />
+                        <span>Teleportar para o saguão</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={benchmarkActive}
                         onClick={onStartDescentBenchmark}
                         className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-amber-500/20 text-amber-200 border-amber-400/45 hover:bg-amber-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
                       >
@@ -1063,6 +1287,7 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                         { key: 'noPoiEffects', label: 'Sem fumaça/efeitos de POI' },
                         { key: 'noFuelHullBars', label: 'Sem barras de combustível e casco' },
                         { key: 'noAutosave', label: 'Sem salvar progresso' },
+                        { key: 'noSonarCooldown', label: 'Sonar sem recarga' },
                         { key: 'simpleTerrain', label: 'Terreno simples' },
                         { key: 'noAtmosphere', label: 'Sem atmosfera' },
                         { key: 'noSpaceBackdrop', label: 'Sem estrelas e nebulosa' },
@@ -1079,6 +1304,7 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                         { key: 'terrainNoLighting', label: 'Terreno sem luz/normal' },
                         { key: 'terrainNoSkyAtmo', label: 'Terreno sem sombra do ceu/atmosfera' },
                         { key: 'terrainFewerPatches', label: 'Terreno com menos patches' },
+                        { key: 'useStandardTerrain', label: 'Terreno: material padrão (Standard)' },
                         { key: 'showColliders', label: 'Mostrar colisores' },
                       ] as Array<{ key: keyof DiagnosticFlags; label: string }>
                     ).map((item) => {
@@ -1119,6 +1345,13 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                     </button>
                     <button
                       type="button"
+                      onClick={onDebugAddCredits500}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border-violet-400/35 transition-colors cursor-pointer"
+                    >
+                      +500 créditos
+                    </button>
+                    <button
+                      type="button"
                       onClick={onDebugFillInventory}
                       className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border-sky-400/35 transition-colors cursor-pointer"
                     >
@@ -1130,6 +1363,13 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                       className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-400/35 transition-colors cursor-pointer"
                     >
                       Dano de 30 no casco
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onDebugCompleteActiveMission}
+                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border-emerald-400/35 transition-colors cursor-pointer"
+                    >
+                      Completar missão ativa
                     </button>
                   </div>
                 </div>
@@ -1263,7 +1503,7 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                 <p className="text-xs text-slate-400">
                   {config.cameraMode === 'orbit'
                     ? 'Arraste para girar a câmera e use pinça/scroll para zoom.'
-                    : 'Nave: W/S/A/D/E/Q · Espaço Turbo · T Alvo · L Pousar/Decolar · Astronauta: Arraste p/ olhar · WASD · X Jetpack · Z Inercial · V 1ª/3ª Pessoa.'}
+                    : 'Nave: W/S/A/D/E/C · Espaço Turbo · Q Sonar · T Alvo · L Pousar/Decolar · Astronauta: Arraste p/ olhar · WASD · Q Sonar · X Jetpack · Z Inercial · V 1ª/3ª Pessoa.'}
                 </p>
               </div>
             )}

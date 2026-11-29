@@ -5,7 +5,9 @@ import {
   CharacterCameraMode,
   LandingState,
 } from '../types/simulation';
+import { LandingBody } from './GravitySurface';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
+import { SpaceStationManager } from './SpaceStationManager';
 
 // Pre-allocated math helpers outside render loop (Zero GC)
 const _shipForward = new THREE.Vector3();
@@ -19,6 +21,7 @@ const _yawQuat = new THREE.Quaternion();
 const _charPivot = new THREE.Vector3();
 const _camRadial = new THREE.Vector3();
 const _shipDelta = new THREE.Vector3();
+const _stationCamLocal = new THREE.Vector3();
 
 /**
  * Manages PerspectiveCamera, OrbitControls, ship chase/cockpit/orbit views,
@@ -49,7 +52,7 @@ export class CameraRig {
       62,
       width / height,
       initialMode === 'cockpit' ? 0.08 : 0.6,
-      initialPlanetRadius * 12,
+      Math.max(initialPlanetRadius * 16, 6000),
     );
 
     this.controls = new OrbitControls(this.camera, domElement);
@@ -67,7 +70,7 @@ export class CameraRig {
   }
 
   public setPlanetRadius(planetRadius: number): void {
-    const nextFar = planetRadius * 12;
+    const nextFar = Math.max(planetRadius * 16, 6000);
     if (this.camera.far !== nextFar) {
       this.camera.far = nextFar;
       this.camera.updateProjectionMatrix();
@@ -263,8 +266,9 @@ export class CameraRig {
       rightDir: THREE.Vector3;
       aimDir: THREE.Vector3;
       speed: number;
-      activeBody: 'planet' | 'moon';
+      activeBody: LandingBody;
       planetManager: PlanetTerrainManager;
+      stationManager?: SpaceStationManager;
     },
   ): void {
     const {
@@ -277,6 +281,7 @@ export class CameraRig {
       speed,
       activeBody,
       planetManager,
+      stationManager,
     } = params;
 
     if (shipOrbitMode) {
@@ -314,8 +319,30 @@ export class CameraRig {
         .addScaledVector(rightDir, 0.52)
         .addScaledVector(upDir, 0.22);
 
-      // Keep 3rd-person camera above terrain/moon surface
-      if (activeBody === 'moon') {
+      // Keep 3rd-person camera above deck and inside station core hall / arm corridors
+      if (activeBody === 'station' && stationManager) {
+        stationManager.worldToLocal(_desiredCamPos, _stationCamLocal);
+        _stationCamLocal.y = Math.max(0.25, _stationCamLocal.y);
+        const camR = Math.hypot(_stationCamLocal.x, _stationCamLocal.z);
+        if (camR <= 36.2) {
+          if (camR > 35.4) {
+            const s = 35.4 / camR;
+            _stationCamLocal.x *= s;
+            _stationCamLocal.z *= s;
+          }
+          const maxCeil = camR < 22.0 ? 9.5 : 5.95;
+          _stationCamLocal.y = Math.min(_stationCamLocal.y, maxCeil);
+        } else if (camR < 94.0) {
+          // Inside one of the 4 radial corridors (along +-X or +-Z)
+          if (Math.abs(_stationCamLocal.z) >= Math.abs(_stationCamLocal.x)) {
+            _stationCamLocal.x = THREE.MathUtils.clamp(_stationCamLocal.x, -2.75, 2.75);
+          } else {
+            _stationCamLocal.z = THREE.MathUtils.clamp(_stationCamLocal.z, -2.75, 2.75);
+          }
+          _stationCamLocal.y = THREE.MathUtils.clamp(_stationCamLocal.y, 0.25, 4.15);
+        }
+        stationManager.localToWorld(_stationCamLocal, _desiredCamPos);
+      } else if (activeBody === 'moon') {
         const moon = planetManager.getMoonState();
         _camRadial.subVectors(_desiredCamPos, moon.center);
         const camDist = _camRadial.length();

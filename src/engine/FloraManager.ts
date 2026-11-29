@@ -2566,8 +2566,12 @@ export class FloraManager {
         const srcM = m * 16;
         const srcC = m * 3;
 
-        matArr.set(srcMats.subarray(srcM, srcM + 16), dstM);
-        colArr.set(srcCols.subarray(srcC, srcC + 3), dstC);
+        for (let k = 0; k < 16; k++) {
+          matArr[dstM + k] = srcMats[srcM + k];
+        }
+        colArr[dstC] = srcCols[srcC];
+        colArr[dstC + 1] = srcCols[srcC + 1];
+        colArr[dstC + 2] = srcCols[srcC + 2];
 
         let cleared = false;
         if (this.clearingActive) {
@@ -2648,7 +2652,7 @@ export class FloraManager {
       if (this.treeLod1Dirty[i] === 0) continue;
       if (
         uploads >= maxUploadsPerFrame ||
-        (uploads >= 2 && performance.now() - budgetStartMs >= TIME_BUDGET_MS)
+        (uploads >= 1 && performance.now() - budgetStartMs >= TIME_BUDGET_MS)
       ) {
         remainingDirty = true;
         break;
@@ -2673,7 +2677,7 @@ export class FloraManager {
       if (this.primaryDirty[i] === 0) continue;
       if (
         uploads >= maxUploadsPerFrame ||
-        (uploads >= 2 && performance.now() - budgetStartMs >= TIME_BUDGET_MS)
+        (uploads >= 1 && performance.now() - budgetStartMs >= TIME_BUDGET_MS)
       ) {
         remainingDirty = true;
         break;

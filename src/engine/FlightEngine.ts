@@ -20,6 +20,10 @@ import {
   PoiHudMarkerState,
   QualityLevel,
   SimulationConfig,
+  SonarHudState,
+  StationIndicatorState,
+  StationInteractPrompt,
+  StationKioskId,
   TelemetrySnapshot,
 } from '../types/simulation';
 import { BeaconController } from './BeaconController';
@@ -30,11 +34,23 @@ import {
   CRYSTAL_FUEL_REFILL,
   FLORA_COLLECT_DURATION_SEC,
   FLORA_INTERACT_RADIUS,
+  generateMissionOffers,
+  getCollectorRadiusBonus,
+  getSonarRange,
+  LOUNGE_TIPS,
   POI_COLLECT_DURATION_SEC,
   POI_INTERACT_RADIUS,
+  REPUTATION_TITLES,
   ResourceId,
   RESOURCES,
   SCRAP_HULL_REPAIR,
+  SONAR_COOLDOWN_SEC,
+  SONAR_FADE_SEC,
+  SONAR_MAX_MARKERS,
+  SONAR_REVEAL_SEC,
+  StationMission,
+  UPGRADE_DEFS,
+  UpgradeId,
 } from './economy';
 import { FlightPhysics } from './FlightPhysics';
 import { FloraHarvestQuery, FloraManager, TreeCollider } from './FloraManager';
@@ -62,6 +78,11 @@ import { createShipModel, ShipModelHandle } from './proceduralModels';
 import { QualityPreset, QualityScaler } from './QualityScaler';
 import { SoundEngine } from './SoundEngine';
 import { SpaceBackground } from './SpaceBackground';
+import {
+  AIRLOCK_R,
+  SpaceStationManager,
+  StationInteractQuery,
+} from './SpaceStationManager';
 import { getPlanetTerrainHeight } from './terrainMath';
 import { WeaponsSystem } from './WeaponsSystem';
 
@@ -99,9 +120,22 @@ const _nightAtmoBgColor = new THREE.Color(0x040712);
 const _sunsetAtmoBgColor = new THREE.Color(0x3a1e32);
 const _daySunColor = new THREE.Color(0xfff1d6);
 const _sunsetSunColor = new THREE.Color(0xff9f5a);
+const _skyAtmoDayColor = new THREE.Color(0x60a5fa);
+const _skyAtmoSunsetColor = new THREE.Color(0xfb923c);
+const _skyAtmoNightColor = new THREE.Color(0x1e293b);
+const _skyAtmoFillColor = new THREE.Color();
 const _skyTmpColor = new THREE.Color();
 const _blendedBgColor = new THREE.Color();
 const _horizonFogRgb = { r: 0, g: 0, b: 0 };
+const _wreckSmokeCoords = new Float32Array(12);
+const _wreckSmokeNormals = new Float32Array(12);
+const _wreckSmokeIds = new Int32Array(4);
+const _wreckSmokeSources = {
+  count: 0,
+  coords: _wreckSmokeCoords,
+  normals: _wreckSmokeNormals,
+  ids: _wreckSmokeIds,
+};
 
 const DAY_CYCLE_SECONDS = 180;
 const SUN_ORBIT_TILT = 0.36;
@@ -351,9 +385,30 @@ const DESCENT_BENCHMARK_STEPS: DescentStepDef[] = [
 
 export interface FlightEngineCallbacks {
   onTelemetry: (snapshot: TelemetrySnapshot) => void;
+  onFuelHullFrame?: (
+    fuel: number,
+    maxFuel: number,
+    hull: number,
+    maxHull: number,
+    reserveMode: boolean,
+  ) => void;
   onCharacterCameraChange?: (mode: CharacterCameraMode) => void;
   onIndicatorFrame?: (indicator: OffScreenIndicatorState) => void;
+  onShipIndicatorFrame?: (indicator: OffScreenIndicatorState) => void;
+  onStationIndicatorFrame?: (indicator: StationIndicatorState) => void;
+  onMissionMarkerFrame?: (
+    marker: OffScreenIndicatorState & { label: string },
+  ) => void;
+  onStationPromptFrame?: (prompt: StationInteractPrompt) => void;
+  onOpenStoreRequested?: (
+    initialTab: 'sell' | 'upgrades' | 'dispatch' | 'services',
+  ) => void;
   onPoiMarkersFrame?: (markers: readonly PoiHudMarkerState[]) => void;
+  onSonarMarkersFrame?: (
+    markers: readonly PoiHudMarkerState[],
+    alpha: number,
+  ) => void;
+  onSonarHudFrame?: (sonar: SonarHudState) => void;
   onCollectHudFrame?: (state: CollectHudState) => void;
   onHudToast?: (toast: {
     text: string;
@@ -417,6 +472,7 @@ export class FlightEngine {
   private particleSystem: ParticleSystem;
   private floraManager: FloraManager;
   private poiManager: PoiManager;
+  private stationManager: SpaceStationManager;
   private playerState = new PlayerState();
   private particleRatio = 1.0;
   private floraDensityRatio = 1.0;
@@ -442,10 +498,29 @@ export class FlightEngine {
   private isThrusting = false;
   private isBoosting = false;
   private sunPhaseOffset = 0;
+  private simulationPaused = false;
+  private nearStationInteract = false;
+  private stationInteractKiosk: StationKioskId = 'merchant';
+  private stationInteractLabel = '';
+  private prevStationPromptVisible = false;
+  private prevStationPromptKiosk: StationKioskId = 'merchant';
+  private loungeTipIdx = 0;
+  private shipIndicatorVisible = false;
+  private shipIndicatorHadActive = false;
+  private missionMarkerHadActive = false;
+  private prevCollectHeld = false;
+
+  // Sonar state (pre-allocated Zero-GC)
+  private sonarCooldownRemaining = 0;
+  private sonarRevealRemaining = 0;
+  private sonarWaveElapsed = -1;
+  private sonarMarkersHadActive = false;
+  private sonarHudWasBusy = false;
 
   // Gameplay loop: landing recovery, collection, POI HUD & autosave (pre-allocated Zero-GC)
   private readonly lastLandingDir = new THREE.Vector3(0, 1, 0);
   private lastLandingBody: LandingBody = 'planet';
+  private readonly lastStationLocalPos = new THREE.Vector3(0, 0, 110);
   private collectTargetKind: 'poi' | 'flora' | 'none' = 'none';
   private collectTargetPoiId = -1;
   private collectTargetFloraGroupId = -1;
@@ -453,8 +528,75 @@ export class FlightEngine {
   private collectTimer = 0;
   private collectCompletedHold = false;
   private collectFullNotifiedThisPress = false;
-  private autosaveTimer = 0;
+  private poiHudTimer = 1.0;
+  private poiHudHadActive = false;
+  private lastEmittedFuelPct = -1;
+  private lastEmittedHullPct = -1;
+  private lastEmittedReserve = false;
   private reserveToastShown = false;
+  private readonly shipIndicator: OffScreenIndicatorState = {
+    active: false,
+    onScreen: false,
+    x: 0,
+    y: 0,
+    angleDeg: 0,
+    distance: 0,
+    color: '#22d3ee',
+  };
+  private readonly stationIndicator: StationIndicatorState = {
+    active: false,
+    onScreen: false,
+    x: 0,
+    y: 0,
+    angleDeg: 0,
+    distance: 0,
+    color: '#c084fc',
+    sonarFlash: 0,
+  };
+  private readonly sonarHudState: SonarHudState = {
+    waveProgress: -1,
+    revealAlpha: 0,
+    cooldownProgress: 1,
+    cooldownSec: 0,
+    stationFlash: 0,
+  };
+  private readonly sonarMarkers: PoiHudMarkerState[] = Array.from(
+    { length: SONAR_MAX_MARKERS },
+    () => ({
+      active: false,
+      onScreen: false,
+      x: 0,
+      y: 0,
+      angleDeg: 0,
+      distance: 0,
+      color: '#22d3ee',
+      type: 'crystal',
+      label: '',
+    }),
+  );
+  private readonly missionMarker: OffScreenIndicatorState & { label: string } = {
+    active: false,
+    onScreen: false,
+    x: 0,
+    y: 0,
+    angleDeg: 0,
+    distance: 0,
+    color: '#fbbf24',
+    label: '',
+  };
+  private readonly kioskInteractQuery: StationInteractQuery = {
+    inRange: false,
+    kiosk: 'merchant',
+    label: '',
+    actionText: '',
+    distance: Infinity,
+  };
+  private readonly stationPromptOut: StationInteractPrompt = {
+    visible: false,
+    kiosk: 'merchant',
+    label: '',
+    actionText: '',
+  };
   private readonly poiQuery: PoiQueryResult = {
     found: false,
     id: -1,
@@ -482,6 +624,7 @@ export class FlightEngine {
     label: '',
     kind: 'crystal',
     inventoryFull: false,
+    capacity: 40,
   };
 
   // Loop & lifecycle
@@ -630,6 +773,7 @@ export class FlightEngine {
   private boundOnResize: () => void;
   private boundOnContextLost: (e: Event) => void;
   private boundOnContextRestored: () => void;
+  private boundOnBeforeUnload: () => void;
 
   constructor(
     container: HTMLElement,
@@ -765,6 +909,11 @@ export class FlightEngine {
       horizonFogParams: this.planetManager.horizonFogParamsUniform,
     });
     this.poiManager = new PoiManager(this.scene);
+    this.stationManager = new SpaceStationManager(
+      this.scene,
+      this.planetManager,
+      this.config.planet,
+    );
 
     const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
     this.debugBoxEdgesGeo = new THREE.EdgesGeometry(unitBoxGeo);
@@ -834,6 +983,7 @@ export class FlightEngine {
       onToggleJetpack: () => this.toggleJetpack(),
       onToggleDampeners: () => this.toggleDampeners(),
       onToggleCharacterCamera: () => this.toggleCharacterCamera(),
+      onTriggerSonar: () => this.triggerSonar(),
     });
 
     this.landOnSurface();
@@ -866,10 +1016,16 @@ export class FlightEngine {
     this.boundOnContextRestored = () => {
       this.callbacks.onContextLostChange(false);
     };
+    this.boundOnBeforeUnload = () => {
+      if (this.playerState.dirty) {
+        this.playerState.save();
+      }
+    };
 
     window.addEventListener('resize', this.boundOnResize);
     window.addEventListener('orientationchange', this.boundOnResize);
     window.visualViewport?.addEventListener('resize', this.boundOnResize);
+    window.addEventListener('beforeunload', this.boundOnBeforeUnload);
     this.renderer.domElement.addEventListener(
       'webglcontextlost',
       this.boundOnContextLost,
@@ -897,6 +1053,7 @@ export class FlightEngine {
     this.planetManager.updateParams(next.planet);
     if (planetRebuilt) {
       this.floraManager.invalidate();
+      this.stationManager.placeStatic(this.planetManager, next.planet);
       if (this.beaconController.targetZone === 'moon') {
         this.beaconController.syncMoonBeaconPosition(this.planetManager);
       }
@@ -918,12 +1075,12 @@ export class FlightEngine {
   }
 
   public setVirtualInputs(inputs: VirtualInputs): void {
-    if (this.benchmarkActive || this.descentBenchmarkActive) return;
+    if (this.benchmarkActive || this.descentBenchmarkActive || this.simulationPaused) return;
     this.inputController.setVirtualInputs(inputs);
   }
 
   public setTargetLocked(locked: boolean): void {
-    if (this.benchmarkActive || this.descentBenchmarkActive) return;
+    if (this.benchmarkActive || this.descentBenchmarkActive || this.simulationPaused) return;
     this.targetLocked = locked;
   }
 
@@ -941,6 +1098,20 @@ export class FlightEngine {
 
   public setSettingsPanelOpen(open: boolean): void {
     this.settingsPanelOpen = open;
+  }
+
+  public setSimulationPaused(paused: boolean): void {
+    if (this.simulationPaused === paused) return;
+    this.simulationPaused = paused;
+    this.soundEngine.setPaused(paused || document.hidden);
+    if (paused) {
+      this.inputController.releaseAllInputs();
+      this.wantsFire = false;
+      this.isThrusting = false;
+      this.isBoosting = false;
+    } else {
+      this.timer.reset();
+    }
   }
 
   private getTargetPixelRatio(): number {
@@ -1134,6 +1305,9 @@ export class FlightEngine {
     if (flags.terrainFewerPatches !== prev.terrainFewerPatches) {
       this.planetManager.setTerrainFewerPatches(flags.terrainFewerPatches);
     }
+    if (flags.useStandardTerrain !== prev.useStandardTerrain) {
+      this.planetManager.setUseStandardTerrain(flags.useStandardTerrain);
+    }
     if (flags.showColliders !== prev.showColliders) {
       this.shipCollidersDebugGroup.visible = flags.showColliders;
       this.treeCollidersDebugGroup.visible = flags.showColliders;
@@ -1144,11 +1318,30 @@ export class FlightEngine {
     if (flags.noPoiEffects !== prev.noPoiEffects) {
       this.poiManager.setEffectsDisabled(flags.noPoiEffects);
     }
+    if (flags.noAutosave && !prev.noAutosave) {
+      this.playerState.cancelScheduledSave();
+    }
+    if (flags.noSonarCooldown) {
+      this.sonarCooldownRemaining = 0;
+    }
+    if (flags.noPois && !prev.noPois && this.sonarMarkersHadActive) {
+      for (let i = 0; i < this.sonarMarkers.length; i++) {
+        this.sonarMarkers[i].active = false;
+      }
+      this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+      this.sonarMarkersHadActive = false;
+    }
     if (flags.noPoiHudMarkers && !prev.noPoiHudMarkers) {
       for (let i = 0; i < 3; i++) {
         this.poiHudMarkers[i].active = false;
       }
       this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
+      this.poiHudHadActive = false;
+    } else if (
+      (!flags.noPoiHudMarkers && prev.noPoiHudMarkers) ||
+      (!flags.noPois && prev.noPois)
+    ) {
+      this.poiHudTimer = 1.0;
     }
 
     this.lastOtherAudit = -10;
@@ -1184,6 +1377,7 @@ export class FlightEngine {
       this.spaceBackground.prepareForShaderWarmup();
       this.floraManager.prepareForShaderWarmup(shadowsEnabled);
       this.poiManager.prepareForShaderWarmup();
+      this.stationManager.prepareForShaderWarmup();
       this.particleSystem.prepareForShaderWarmup();
       this.weaponsSystem.prepareForShaderWarmup();
       this.physics.prepareForShaderWarmup();
@@ -1218,6 +1412,7 @@ export class FlightEngine {
         this.physics.restoreAfterShaderWarmup();
         this.weaponsSystem.restoreAfterShaderWarmup();
         this.particleSystem.restoreAfterShaderWarmup();
+        this.stationManager.restoreAfterShaderWarmup();
         this.poiManager.restoreAfterShaderWarmup();
         this.floraManager.restoreAfterShaderWarmup();
         this.spaceBackground.restoreAfterShaderWarmup();
@@ -1845,6 +2040,15 @@ export class FlightEngine {
     if (curState === 'landed') {
       this.lastLandingDir.copy(this.physics.landing.landedDir);
       this.lastLandingBody = this.physics.landing.landedBody;
+      if (this.physics.landing.landedBody === 'station') {
+        this.lastStationLocalPos.copy(this.physics.landing.landedStationLocalPos);
+        if (this.playerState.markStationDiscovered()) {
+          this.callbacks.onHudToast?.({
+            text: 'Estação Aetheris-9: comércio livre',
+            tone: 'info',
+          });
+        }
+      }
       this.playerMode = 'character';
       this.shipModel.setPilotSeated(false);
       this.inputController.setPlayerMode('character');
@@ -1853,6 +2057,7 @@ export class FlightEngine {
         this.physics.shipQuat,
         this.physics.landing.landedBody,
         this.planetManager,
+        this.stationManager,
       );
       if (this.config.cameraMode === 'orbit') {
         this.cameraRig.setMode('orbit', this.character.root.position);
@@ -1867,6 +2072,7 @@ export class FlightEngine {
           speed: 0,
           activeBody: this.character.activeBody,
           planetManager: this.planetManager,
+          stationManager: this.stationManager,
         });
       }
     } else {
@@ -1875,6 +2081,12 @@ export class FlightEngine {
         this.shipModel.setPilotSeated(true);
         this.inputController.setPlayerMode('ship');
         this.character.setVisible(false);
+        this.nearStationInteract = false;
+        if (this.prevStationPromptVisible) {
+          this.prevStationPromptVisible = false;
+          this.stationPromptOut.visible = false;
+          this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
+        }
         if (this.config.cameraMode === 'orbit') {
           this.cameraRig.setMode('orbit', this.physics.shipRoot.position);
         }
@@ -1908,6 +2120,7 @@ export class FlightEngine {
     if (
       this.benchmarkActive ||
       this.descentBenchmarkActive ||
+      this.simulationPaused ||
       this.playerMode !== 'character'
     ) {
       return;
@@ -1921,6 +2134,7 @@ export class FlightEngine {
     if (
       this.benchmarkActive ||
       this.descentBenchmarkActive ||
+      this.simulationPaused ||
       this.playerMode !== 'character'
     ) {
       return;
@@ -1933,6 +2147,7 @@ export class FlightEngine {
     if (
       this.benchmarkActive ||
       this.descentBenchmarkActive ||
+      this.simulationPaused ||
       this.playerMode !== 'character'
     ) {
       return;
@@ -1945,16 +2160,38 @@ export class FlightEngine {
   }
 
   public toggleLanding(): void {
-    if (this.benchmarkActive || this.descentBenchmarkActive) return;
+    if (this.benchmarkActive || this.descentBenchmarkActive || this.simulationPaused) return;
     this.soundEngine.unlock();
     this.physics.landing.toggle(
       this.physics.shipRoot.position,
       this.physics.velocity,
       this.planetManager,
       this.landingHooks,
+      this.stationManager,
     );
     this.syncLandingClearing();
     this.lastTelemetryEmit = -1;
+  }
+
+  public triggerSonar(): void {
+    if (
+      this.benchmarkActive ||
+      this.descentBenchmarkActive ||
+      this.simulationPaused
+    ) {
+      return;
+    }
+    if (!this.diagnostics.noSonarCooldown && this.sonarCooldownRemaining > 0) {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.soundEngine.playSonarPing();
+    this.sonarCooldownRemaining = this.diagnostics.noSonarCooldown
+      ? 0
+      : SONAR_COOLDOWN_SEC;
+    this.sonarRevealRemaining = SONAR_REVEAL_SEC;
+    this.sonarWaveElapsed = 0;
+    this.poiManager.syncMoonPoiTransformsForSonar(this.planetManager);
   }
 
   public landOnSurface(): void {
@@ -2088,6 +2325,139 @@ export class FlightEngine {
       text: `Teleportado próximo a ${hit.label}`,
       tone: 'info',
     });
+    this.poiHudTimer = 1.0;
+    this.lastTelemetryEmit = -1;
+  }
+
+  public teleportToStationPlatform1(): void {
+    if (this.benchmarkActive || this.descentBenchmarkActive) return;
+    this.physics.landOnStation(
+      this.stationManager,
+      this.planetManager,
+      _snapCamPos,
+      _snapLookAt,
+      _snapUp,
+      undefined,
+      0,
+    );
+    this.prevLandingState = 'flying';
+    this.syncLandingClearing();
+
+    const st = this.stationManager.getStationState();
+    if (this.playerMode === 'character') {
+      // Face inward (-Z in station local for Platform 1 along +Z) toward Airlock 1
+      _benchForward.copy(st.back).negate().normalize();
+      this.character.forwardDir.copy(_benchForward);
+      this.character.rightDir
+        .crossVectors(_benchForward, this.character.upDir)
+        .normalize();
+      this.character.aimDir.copy(_benchForward);
+      this.character.lookPitchRad = -0.04;
+      _benchBack.copy(_benchForward).negate();
+      _benchBasis.makeBasis(
+        this.character.rightDir,
+        this.character.upDir,
+        _benchBack,
+      );
+      this.character.model.group.quaternion.setFromRotationMatrix(_benchBasis);
+
+      _snapCamPos
+        .copy(this.character.root.position)
+        .addScaledVector(this.character.upDir, 2.2)
+        .addScaledVector(this.character.forwardDir, -4.6)
+        .addScaledVector(this.character.rightDir, 0.75);
+      _poiPos.set(0, 1.8, AIRLOCK_R);
+      this.stationManager.localToWorld(_poiPos, _snapLookAt);
+      this.cameraRig.snapTo(
+        _snapCamPos,
+        _snapLookAt,
+        this.character.upDir,
+        false,
+      );
+      this.stationManager.update(
+        0.016,
+        this.timer.getElapsed(),
+        this.character.root.position,
+        this.character.root.position,
+        this.cameraRig.camera.position,
+      );
+    }
+
+    this.callbacks.onHudToast?.({
+      text: 'Teleportado para a Plataforma 1 (Estação Aetheris-9)',
+      tone: 'info',
+    });
+    this.lastTelemetryEmit = -1;
+  }
+
+  public teleportToStationConcourse(): void {
+    if (this.benchmarkActive || this.descentBenchmarkActive) return;
+    this.physics.landOnStation(
+      this.stationManager,
+      this.planetManager,
+      _snapCamPos,
+      _snapLookAt,
+      _snapUp,
+      undefined,
+      0,
+    );
+    this.prevLandingState = 'flying';
+    this.syncLandingClearing();
+
+    const st = this.stationManager.getStationState();
+    if (this.playerMode === 'character') {
+      const mercRad = THREE.MathUtils.degToRad(22.5);
+      const mercX = Math.sin(mercRad) * 33.4;
+      const mercZ = Math.cos(mercRad) * 33.4;
+      _poiPos.set(5.5, 0, 26.5);
+      this.stationManager.localToWorld(_poiPos, this.character.root.position);
+      _benchForward
+        .copy(st.right)
+        .multiplyScalar(mercX - 5.5)
+        .addScaledVector(st.back, mercZ - 26.5)
+        .normalize();
+      this.character.forwardDir.copy(_benchForward);
+      this.character.rightDir
+        .crossVectors(_benchForward, this.character.upDir)
+        .normalize();
+      this.character.aimDir.copy(_benchForward);
+      this.character.lookPitchRad = -0.02;
+      _benchBack.copy(_benchForward).negate();
+      _benchBasis.makeBasis(
+        this.character.rightDir,
+        this.character.upDir,
+        _benchBack,
+      );
+      this.character.model.group.quaternion.setFromRotationMatrix(_benchBasis);
+      this.character.root.quaternion.setFromRotationMatrix(_benchBasis);
+      this.character.velocity.set(0, 0, 0);
+
+      _snapCamPos
+        .copy(this.character.root.position)
+        .addScaledVector(this.character.upDir, 2.0)
+        .addScaledVector(this.character.forwardDir, -3.8)
+        .addScaledVector(this.character.rightDir, 0.55);
+      _poiPos.set(mercX, 1.8, mercZ);
+      this.stationManager.localToWorld(_poiPos, _snapLookAt);
+      this.cameraRig.snapTo(
+        _snapCamPos,
+        _snapLookAt,
+        this.character.upDir,
+        false,
+      );
+      this.stationManager.update(
+        0.016,
+        this.timer.getElapsed(),
+        this.character.root.position,
+        this.character.root.position,
+        this.cameraRig.camera.position,
+      );
+    }
+
+    this.callbacks.onHudToast?.({
+      text: 'Teleportado para o saguão comercial',
+      tone: 'info',
+    });
     this.lastTelemetryEmit = -1;
   }
 
@@ -2126,6 +2496,8 @@ export class FlightEngine {
       _snapCamPos,
       _snapLookAt,
       _snapUp,
+      this.stationManager,
+      this.lastStationLocalPos,
     );
     this.prevLandingState = 'flying';
     this.cameraRig.snapTo(
@@ -2166,6 +2538,89 @@ export class FlightEngine {
     }
   }
 
+  public sellResourceAtStation(id: ResourceId, amount?: number): void {
+    const res = this.playerState.sellResource(id, amount, true);
+    if (res.sold > 0) {
+      this.soundEngine.playTradeSell();
+      this.callbacks.onHudToast?.({
+        text: `Vendido ${res.sold}× ${RESOURCES[id].name} (+${res.earned} Créditos)`,
+        tone: 'success',
+      });
+      this.emitTelemetry();
+    }
+  }
+
+  public sellAllResourcesAtStation(): void {
+    const res = this.playerState.sellAllResources(true);
+    if (res.soldTotal > 0) {
+      this.soundEngine.playTradeSell();
+      this.callbacks.onHudToast?.({
+        text: `Carga vendida na estação: +${res.earned} Créditos (${res.soldTotal} itens)`,
+        tone: 'success',
+      });
+      this.emitTelemetry();
+    }
+  }
+
+  public buyUpgrade(id: UpgradeId): void {
+    const res = this.playerState.buyUpgrade(id);
+    if (res.ok) {
+      this.soundEngine.playTradeBuy();
+      this.callbacks.onHudToast?.({
+        text: `${UPGRADE_DEFS[id].name} Nv. ${res.level} instalado (-${res.cost} Créditos)`,
+        tone: 'success',
+      });
+      this.emitFuelHullIfChanged();
+      this.emitTelemetry();
+    } else if (res.reason === 'credits') {
+      this.callbacks.onHudToast?.({
+        text: 'Créditos insuficientes',
+        tone: 'warn',
+      });
+    }
+  }
+
+  public buyRefuelService(): void {
+    const res = this.playerState.buyRefuelService();
+    if (res.ok) {
+      this.reserveToastShown = false;
+      this.soundEngine.playTradeBuy();
+      this.callbacks.onHudToast?.({
+        text: res.partial
+          ? `Abastecimento parcial (+${res.gained} comb., -${res.cost} Créditos)`
+          : `Tanque cheio (+${res.gained} comb., -${res.cost} Créditos)`,
+        tone: 'success',
+      });
+      this.emitFuelHullIfChanged();
+      this.emitTelemetry();
+    } else if (this.playerState.fuel < this.playerState.getMaxFuel() - 0.5) {
+      this.callbacks.onHudToast?.({
+        text: 'Créditos insuficientes para abastecer',
+        tone: 'warn',
+      });
+    }
+  }
+
+  public buyRepairService(): void {
+    const res = this.playerState.buyRepairService();
+    if (res.ok) {
+      this.soundEngine.playTradeBuy();
+      this.callbacks.onHudToast?.({
+        text: res.partial
+          ? `Reparo parcial (+${res.repaired}% casco, -${res.cost} Créditos)`
+          : `Casco restaurado (+${res.repaired}%, -${res.cost} Créditos)`,
+        tone: 'success',
+      });
+      this.emitFuelHullIfChanged();
+      this.emitTelemetry();
+    } else if (this.playerState.hull < 99.5) {
+      this.callbacks.onHudToast?.({
+        text: 'Créditos insuficientes para reparar',
+        tone: 'warn',
+      });
+    }
+  }
+
   public useCrystalForFuel(): void {
     if (
       this.playerMode !== 'ship' &&
@@ -2182,9 +2637,10 @@ export class FlightEngine {
       this.reserveToastShown = false;
       this.soundEngine.playCollect('crystal');
       this.callbacks.onHudToast?.({
-        text: `Combustível recarregado (+${res.gained || CRYSTAL_FUEL_REFILL}%)`,
+        text: `Combustível recarregado (+${res.gained || CRYSTAL_FUEL_REFILL})`,
         tone: 'success',
       });
+      this.emitFuelHullIfChanged();
       this.emitTelemetry();
     }
   }
@@ -2197,6 +2653,7 @@ export class FlightEngine {
         text: `Casco reparado (+${res.repaired || SCRAP_HULL_REPAIR}%)`,
         tone: 'success',
       });
+      this.emitFuelHullIfChanged();
       this.emitTelemetry();
     }
   }
@@ -2207,6 +2664,7 @@ export class FlightEngine {
     this.reserveToastShown = false;
     this.collectTimer = 0;
     this.collectTargetKind = 'none';
+    this.poiHudTimer = 1.0;
     this.landOnSurface();
     this.lastLandingDir.copy(this.physics.landing.landedDir);
     this.lastLandingBody = this.physics.landing.landedBody;
@@ -2214,13 +2672,14 @@ export class FlightEngine {
       text: 'Novo jogo iniciado · Progresso zerado',
       tone: 'info',
     });
+    this.emitFuelHullIfChanged();
     this.emitTelemetry();
   }
 
-  public debugAddCredits(): void {
-    this.playerState.addCredits(100);
+  public debugAddCredits(amount = 100): void {
+    this.playerState.addCredits(amount);
     this.callbacks.onHudToast?.({
-      text: '+100 Créditos adicionados (diagnóstico)',
+      text: `+${amount} Créditos adicionados (diagnóstico)`,
       tone: 'info',
     });
     this.emitTelemetry();
@@ -2228,14 +2687,89 @@ export class FlightEngine {
 
   public debugFillInventory(): void {
     const added = this.playerState.fillInventoryDebug();
+    const cap = this.playerState.getCapacity();
     this.callbacks.onHudToast?.({
       text:
         added > 0
           ? `Inventário preenchido (+${added} itens)`
-          : 'Inventário já está cheio (40/40)',
+          : `Inventário já está cheio (${cap}/${cap})`,
       tone: added > 0 ? 'info' : 'warn',
     });
     this.emitTelemetry();
+  }
+
+  public getMissionOffers(): StationMission[] {
+    this.playerState.syncMissionHour();
+    const hints = this.poiManager.getPlanetRuinHints();
+    return generateMissionOffers(this.playerState.missionRefreshSeed, hints);
+  }
+
+  public acceptMission(offer: StationMission): void {
+    const res = this.playerState.acceptMission(offer);
+    if (res.ok) {
+      this.soundEngine.playMissionAccepted();
+      this.callbacks.onHudToast?.({
+        text: `Missão aceita: ${offer.title}`,
+        tone: 'info',
+      });
+      this.emitTelemetry();
+    } else if (res.reason === 'limit') {
+      this.callbacks.onHudToast?.({
+        text: 'Limite de 3 missões ativas atingido',
+        tone: 'warn',
+      });
+    }
+  }
+
+  public abandonMission(missionId: string): void {
+    if (this.playerState.abandonMission(missionId)) {
+      this.callbacks.onHudToast?.({
+        text: 'Missão abandonada',
+        tone: 'info',
+      });
+      this.emitTelemetry();
+    }
+  }
+
+  public turnInMission(missionId: string): void {
+    const res = this.playerState.turnInMission(missionId);
+    if (res.ok && res.mission) {
+      this.soundEngine.playMissionCompleted();
+      this.callbacks.onHudToast?.({
+        text: `Missão entregue: +${res.mission.rewardCredits} Cr · +${res.mission.rewardRep} Rep`,
+        tone: 'success',
+      });
+      if (res.leveledUp && res.newLevel !== undefined) {
+        this.callbacks.onHudToast?.({
+          text: `Reputação elevada: ${REPUTATION_TITLES[res.newLevel]}!`,
+          tone: 'success',
+        });
+      }
+      this.emitTelemetry();
+    }
+  }
+
+  public debugCompleteActiveMission(): void {
+    const res = this.playerState.completeFirstActiveMissionDebug();
+    if (res.ok && res.mission) {
+      this.soundEngine.playMissionCompleted();
+      this.callbacks.onHudToast?.({
+        text: `Missão concluída (diagnóstico): +${res.mission.rewardCredits} Cr · +${res.mission.rewardRep} Rep`,
+        tone: 'success',
+      });
+      if (res.leveledUp && res.newLevel !== undefined) {
+        this.callbacks.onHudToast?.({
+          text: `Reputação elevada: ${REPUTATION_TITLES[res.newLevel]}!`,
+          tone: 'success',
+        });
+      }
+      this.emitTelemetry();
+    } else {
+      this.callbacks.onHudToast?.({
+        text: 'Nenhuma missão ativa para concluir',
+        tone: 'warn',
+      });
+    }
   }
 
   public debugDamageHull(): void {
@@ -2249,6 +2783,7 @@ export class FlightEngine {
         text: `Dano de 30 aplicado ao casco (${Math.round(res.hull)}%)`,
         tone: 'warn',
       });
+      this.emitFuelHullIfChanged();
       this.emitTelemetry();
     }
   }
@@ -2263,6 +2798,65 @@ export class FlightEngine {
     this.collectHudState.collecting = false;
     this.collectHudState.progress = 0;
     this.collectHudState.inventoryFull = false;
+    this.collectHudState.capacity = this.playerState.getCapacity();
+  }
+
+  private handleBeaconCaptured(): void {
+    this.waypointsCaptured += 1;
+    this.callbacks.onWaypointCaptured(this.waypointsCaptured);
+    const res = this.playerState.recordBeaconCaptured();
+    for (let i = 0; i < res.completed.length; i++) {
+      const m = res.completed[i];
+      this.soundEngine.playMissionCompleted();
+      this.callbacks.onHudToast?.({
+        text: `Missão concluída: ${m.title} (+${m.rewardCredits} Cr, +${m.rewardRep} Rep)`,
+        tone: 'success',
+      });
+    }
+    if (res.leveledUp) {
+      this.callbacks.onHudToast?.({
+        text: `Reputação elevada: ${REPUTATION_TITLES[res.newLevel]}!`,
+        tone: 'success',
+      });
+    }
+    if (res.completed.length > 0) {
+      this.lastTelemetryEmit = -1;
+    }
+    this.relocateTarget('alternate');
+  }
+
+  private triggerStationKiosk(kiosk: StationKioskId): void {
+    if (kiosk === 'lounge') {
+      const tip = LOUNGE_TIPS[this.loungeTipIdx % LOUNGE_TIPS.length];
+      this.loungeTipIdx += 1;
+      this.soundEngine.playCollect('flora');
+      this.callbacks.onHudToast?.({
+        text: `Visitante alienígena: "${tip}"`,
+        tone: 'info',
+      });
+    } else {
+      const initialTab =
+        kiosk === 'workshop'
+          ? 'upgrades'
+          : kiosk === 'dispatch'
+            ? 'dispatch'
+            : kiosk === 'service'
+              ? 'services'
+              : 'sell';
+      this.callbacks.onOpenStoreRequested?.(initialTab);
+    }
+  }
+
+  public interactCurrentStationKiosk(): void {
+    if (
+      this.benchmarkActive ||
+      this.descentBenchmarkActive ||
+      this.playerMode !== 'character' ||
+      !this.nearStationInteract
+    ) {
+      return;
+    }
+    this.triggerStationKiosk(this.stationInteractKiosk);
   }
 
   private updateOnFootCollection(
@@ -2270,16 +2864,57 @@ export class FlightEngine {
     elapsed: number,
     collectHeld: boolean,
   ): void {
+    const charPos = this.character.root.position;
+    if (this.character.activeBody === 'station') {
+      this.stationManager.queryKioskInteract(charPos, this.kioskInteractQuery);
+    } else {
+      this.kioskInteractQuery.inRange = false;
+      this.kioskInteractQuery.distance = Infinity;
+    }
+
+    const inKioskRange = this.kioskInteractQuery.inRange;
+    this.nearStationInteract = inKioskRange;
+    if (inKioskRange) {
+      this.stationInteractKiosk = this.kioskInteractQuery.kiosk;
+      this.stationInteractLabel = this.kioskInteractQuery.label;
+    }
+    if (
+      inKioskRange !== this.prevStationPromptVisible ||
+      (inKioskRange && this.kioskInteractQuery.kiosk !== this.prevStationPromptKiosk)
+    ) {
+      this.prevStationPromptVisible = inKioskRange;
+      this.prevStationPromptKiosk = this.kioskInteractQuery.kiosk;
+      this.stationPromptOut.visible = inKioskRange;
+      this.stationPromptOut.kiosk = this.kioskInteractQuery.kiosk;
+      this.stationPromptOut.label = this.kioskInteractQuery.label;
+      this.stationPromptOut.actionText = this.kioskInteractQuery.actionText;
+      this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
+      this.lastTelemetryEmit = -1;
+    }
+
+    if (inKioskRange) {
+      this.resetCollectState();
+      if (collectHeld && !this.prevCollectHeld) {
+        this.triggerStationKiosk(this.kioskInteractQuery.kiosk);
+      }
+      this.prevCollectHeld = collectHeld;
+      return;
+    }
+    this.prevCollectHeld = collectHeld;
+
     if (!collectHeld) {
       this.collectCompletedHold = false;
       this.collectFullNotifiedThisPress = false;
       this.collectTimer = 0;
     }
 
-    const charPos = this.character.root.position;
+    const collectorBonus = getCollectorRadiusBonus(this.playerState.upgrades);
+    const cap = this.playerState.getCapacity();
+    this.collectHudState.capacity = cap;
+
     this.poiManager.queryNearestCollectible(
       charPos,
-      POI_INTERACT_RADIUS,
+      POI_INTERACT_RADIUS + collectorBonus,
       elapsed,
       this.poiQuery,
     );
@@ -2294,8 +2929,7 @@ export class FlightEngine {
         this.collectTimer = 0;
       }
 
-      const full =
-        this.playerState.getInventoryCount() >= this.playerState.getCapacity();
+      const full = this.playerState.getInventoryCount() >= cap;
       this.collectHudState.available = true;
       this.collectHudState.label = this.poiQuery.label;
       this.collectHudState.kind = this.poiQuery.type;
@@ -2307,7 +2941,7 @@ export class FlightEngine {
         if (collectHeld && !this.collectFullNotifiedThisPress) {
           this.collectFullNotifiedThisPress = true;
           this.callbacks.onHudToast?.({
-            text: 'Inventário cheio (40/40)',
+            text: `Inventário cheio (${cap}/${cap})`,
             tone: 'warn',
           });
         }
@@ -2354,10 +2988,11 @@ export class FlightEngine {
               });
             } else if (overflowed) {
               this.callbacks.onHudToast?.({
-                text: 'Inventário cheio (40/40)',
+                text: `Inventário cheio (${cap}/${cap})`,
                 tone: 'warn',
               });
             }
+            this.poiHudTimer = 1.0;
             this.lastTelemetryEmit = -1;
           }
         }
@@ -2368,10 +3003,14 @@ export class FlightEngine {
       return;
     }
 
-    if (this.config.flora.enabled && !this.diagnostics.noFlora) {
+    if (
+      this.character.activeBody === 'planet' &&
+      this.config.flora.enabled &&
+      !this.diagnostics.noFlora
+    ) {
       this.floraManager.queryNearestHarvestableFlora(
         charPos,
-        FLORA_INTERACT_RADIUS,
+        FLORA_INTERACT_RADIUS + collectorBonus,
         this.floraHarvestQuery,
       );
     } else {
@@ -2390,8 +3029,7 @@ export class FlightEngine {
         this.collectTimer = 0;
       }
 
-      const full =
-        this.playerState.getInventoryCount() >= this.playerState.getCapacity();
+      const full = this.playerState.getInventoryCount() >= cap;
       this.collectHudState.available = true;
       this.collectHudState.label = `${this.floraHarvestQuery.label} (Fibra)`;
       this.collectHudState.kind = 'flora';
@@ -2403,7 +3041,7 @@ export class FlightEngine {
         if (collectHeld && !this.collectFullNotifiedThisPress) {
           this.collectFullNotifiedThisPress = true;
           this.callbacks.onHudToast?.({
-            text: 'Inventário cheio (40/40)',
+            text: `Inventário cheio (${cap}/${cap})`,
             tone: 'warn',
           });
         }
@@ -2429,7 +3067,7 @@ export class FlightEngine {
             if (r.added > 0) {
               this.callbacks.onHudToast?.({
                 text: r.isFull
-                  ? '+1 Fibra Vegetal (Mochila 40/40)'
+                  ? `+1 Fibra Vegetal (Mochila ${cap}/${cap})`
                   : '+1 Fibra Vegetal',
                 tone: r.isFull ? 'warn' : 'success',
               });
@@ -2634,7 +3272,10 @@ export class FlightEngine {
     this.timer.update(timestamp);
     const rawDt = this.timer.getDelta();
 
-    if (this.warmupActive) {
+    if (this.warmupActive || this.simulationPaused) {
+      if (this.simulationPaused) {
+        this.renderer.render(this.scene, this.cameraRig.camera);
+      }
       if (this.isSoftwareGl) {
         this.frameId = window.setTimeout(() => this.tick(performance.now()), 16);
       } else {
@@ -2795,6 +3436,8 @@ export class FlightEngine {
         ship: this.config.ship,
         planet: this.config.planet,
         planetManager: this.planetManager,
+        stationManager: this.stationManager,
+        upgrades: this.playerState.upgrades,
         beaconPos: this.beaconController.position,
         targetLocked:
           isCharMode || landingControlled || this.descentBenchmarkActive
@@ -2854,6 +3497,7 @@ export class FlightEngine {
             this.lastTelemetryEmit = -1;
           }
         }
+        this.emitFuelHullIfChanged();
       }
 
       if (
@@ -2911,6 +3555,7 @@ export class FlightEngine {
           cameraMode: this.config.characterCamera,
           planet: this.config.planet,
           planetManager: this.planetManager,
+          stationManager: this.stationManager,
           floraManager: this.floraManager,
           floraEnabled: this.config.flora.enabled,
           shipPos: this.physics.shipRoot.position,
@@ -2921,6 +3566,13 @@ export class FlightEngine {
         this.updateOnFootCollection(dt, elapsed, charInputs.collectHeld);
         tCharacter += performance.now() - tMark;
       } else {
+        this.nearStationInteract = false;
+        if (this.prevStationPromptVisible) {
+          this.prevStationPromptVisible = false;
+          this.stationPromptOut.visible = false;
+          this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
+        }
+        this.prevCollectHeld = false;
         this.resetCollectState();
       }
     }
@@ -2929,6 +3581,18 @@ export class FlightEngine {
       this.playerMode === 'character'
         ? this.character.root.position
         : this.physics.shipRoot.position;
+
+    _wreckSmokeSources.count = this.descentBenchmarkActive
+      ? 0
+      : this.poiManager.fillNearbyWreckSmokeSources(
+          focusPos,
+          elapsed,
+          150,
+          _wreckSmokeCoords,
+          _wreckSmokeNormals,
+          _wreckSmokeIds,
+          4,
+        );
 
     tMark = performance.now();
     this.soundEngine.updateAtmosphereEntry(this.physics.reentryIntensity);
@@ -2945,6 +3609,7 @@ export class FlightEngine {
       reentryIntensity: this.physics.reentryIntensity,
       particleRatio: this.particleRatio,
       disableReentryParticles: this.diagnostics.noReentryParticles,
+      wreckSmoke: _wreckSmokeSources,
     });
     tParticles += performance.now() - tMark;
 
@@ -2988,6 +3653,25 @@ export class FlightEngine {
       this.planetManager,
       this.config.planet,
     );
+    this.stationManager.update(
+      dt,
+      elapsed,
+      focusPos,
+      isCharMode ? this.character.root.position : null,
+      this.cameraRig.camera.position,
+      (opening) => this.soundEngine.playStationDoor(opening),
+    );
+    if (
+      !this.benchmarkActive &&
+      !this.descentBenchmarkActive &&
+      this.stationManager.isInsideGravityZone(focusPos) &&
+      this.playerState.markStationDiscovered()
+    ) {
+      this.callbacks.onHudToast?.({
+        text: 'Estação Aetheris-9: comércio e despacho abertos',
+        tone: 'info',
+      });
+    }
     const tPoiUpdate = performance.now() - tPoiStart;
     tFlora += tPoiUpdate;
 
@@ -2997,9 +3681,7 @@ export class FlightEngine {
       focusPos.distanceTo(this.beaconController.position) <
         (this.playerMode === 'character' ? 5.5 : 8.5)
     ) {
-      this.waypointsCaptured += 1;
-      this.callbacks.onWaypointCaptured(this.waypointsCaptured);
-      this.relocateTarget('alternate');
+      this.handleBeaconCaptured();
     }
 
     if (!this.benchmarkActive && !this.descentBenchmarkActive) {
@@ -3016,11 +3698,7 @@ export class FlightEngine {
         shipVelocityLen: physSpeed,
         beaconPos: this.beaconController.position,
         planetManager: this.planetManager,
-        onBeaconHit: () => {
-          this.waypointsCaptured += 1;
-          this.callbacks.onWaypointCaptured(this.waypointsCaptured);
-          this.relocateTarget('alternate');
-        },
+        onBeaconHit: () => this.handleBeaconCaptured(),
         onHitmarker: this.callbacks.onHitmarker,
       });
 
@@ -3035,8 +3713,17 @@ export class FlightEngine {
         ? this.character.activeBody === 'moon'
         : this.physics.landing.state === 'landed' &&
           this.physics.landing.landedBody === 'moon';
+    const nearStation =
+      this.playerMode === 'character'
+        ? this.character.activeBody === 'station'
+        : (this.physics.landing.state === 'landed' &&
+            this.physics.landing.landedBody === 'station') ||
+          this.stationManager.isInsideGravityZone(focusPos);
+    const inOrbitalBody = nearMoon || nearStation;
     if (nearMoon) {
       _localUp.subVectors(focusPos, moon.center);
+    } else if (nearStation) {
+      _localUp.copy(this.stationManager.getStationState().up);
     } else {
       _localUp.copy(focusPos);
     }
@@ -3049,7 +3736,7 @@ export class FlightEngine {
     const dayFactor = THREE.MathUtils.smoothstep(sunDot, -0.22, 0.3);
     const sunsetFactor = Math.exp(-Math.pow((sunDot - 0.02) * 4.5, 2));
 
-    const atmoT = nearMoon ? 0 : this.physics.atmospherePct / 100;
+    const atmoT = inOrbitalBody ? 0 : this.physics.atmospherePct / 100;
     const atmoDayCover =
       atmoT * THREE.MathUtils.smoothstep(dayFactor, 0.05, 0.45);
     const skyVisibility =
@@ -3060,8 +3747,8 @@ export class FlightEngine {
       .copy(_daySunColor)
       .lerp(_sunsetSunColor, sunsetFactor * atmoT * 0.72);
     this.hemiLight.intensity = THREE.MathUtils.lerp(
-      0.2,
-      THREE.MathUtils.lerp(0.14, 1.05, dayFactor),
+      0.36,
+      THREE.MathUtils.lerp(0.32, 0.88, dayFactor),
       atmoT,
     );
     this.rimLight.intensity = THREE.MathUtils.lerp(0.14, 0.26, dayFactor);
@@ -3091,6 +3778,7 @@ export class FlightEngine {
           speed: this.character.speed,
           activeBody: this.character.activeBody,
           planetManager: this.planetManager,
+          stationManager: this.stationManager,
         });
       } else {
         this.cameraRig.update(dt, elapsed, {
@@ -3128,7 +3816,7 @@ export class FlightEngine {
     const fogFar = horizonDist;
     const fogNear = fogFar * 0.55;
     const fogStrength =
-      nearMoon ||
+      inOrbitalBody ||
       this.diagnostics.noAtmosphere ||
       this.diagnostics.terrainNoSkyAtmo
         ? 0
@@ -3141,6 +3829,22 @@ export class FlightEngine {
       fogNear,
       fogFar,
       fogStrength,
+    );
+    _skyAtmoFillColor
+      .copy(_skyAtmoNightColor)
+      .lerp(_skyAtmoDayColor, dayFactor)
+      .lerp(_skyAtmoSunsetColor, sunsetFactor * 0.55);
+    const skyAtmoStrength =
+      inOrbitalBody ||
+      this.diagnostics.noAtmosphere ||
+      this.diagnostics.terrainNoSkyAtmo
+        ? 0
+        : atmoT * THREE.MathUtils.lerp(0.18, 0.85, dayFactor);
+    this.planetManager.setSkyAtmoLight(
+      _skyAtmoFillColor.r,
+      _skyAtmoFillColor.g,
+      _skyAtmoFillColor.b,
+      skyAtmoStrength,
     );
     this.planetManager.setMorphRange(
       Math.max(45 * radiusScale, horizonDist * 0.34),
@@ -3212,17 +3916,179 @@ export class FlightEngine {
     );
     this.callbacks.onIndicatorFrame?.(this.lastIndicator);
 
+    // Sonar cooldown, wave pulse & reveal timer
+    if (this.diagnostics.noSonarCooldown) {
+      this.sonarCooldownRemaining = 0;
+    } else if (this.sonarCooldownRemaining > 0) {
+      this.sonarCooldownRemaining = Math.max(0, this.sonarCooldownRemaining - dt);
+    }
+    if (this.sonarRevealRemaining > 0) {
+      this.sonarRevealRemaining = Math.max(0, this.sonarRevealRemaining - dt);
+    }
+    if (this.sonarWaveElapsed >= 0) {
+      this.sonarWaveElapsed += dt;
+      if (this.sonarWaveElapsed >= 1.2) {
+        this.sonarWaveElapsed = -1;
+      }
+    }
+
+    const sonarWaveProg =
+      this.sonarWaveElapsed >= 0
+        ? Math.min(1, this.sonarWaveElapsed / 1.2)
+        : -1;
+    const sonarRevealAlpha =
+      this.sonarRevealRemaining <= 0
+        ? 0
+        : this.sonarRevealRemaining < SONAR_FADE_SEC
+          ? this.sonarRevealRemaining / SONAR_FADE_SEC
+          : 1;
+    const sonarCooldownProg =
+      this.diagnostics.noSonarCooldown || this.sonarCooldownRemaining <= 0
+        ? 1
+        : 1 - this.sonarCooldownRemaining / SONAR_COOLDOWN_SEC;
+    const sonarStationFlash =
+      sonarWaveProg >= 0 ? Math.sin(sonarWaveProg * Math.PI) : 0;
+
+    const sonarBusyNow =
+      sonarWaveProg >= 0 ||
+      this.sonarCooldownRemaining > 0 ||
+      this.sonarRevealRemaining > 0;
+    if (sonarBusyNow || this.sonarHudWasBusy) {
+      this.sonarHudState.waveProgress = sonarWaveProg;
+      this.sonarHudState.revealAlpha = sonarRevealAlpha;
+      this.sonarHudState.cooldownProgress = sonarCooldownProg;
+      this.sonarHudState.cooldownSec = this.sonarCooldownRemaining;
+      this.sonarHudState.stationFlash = sonarStationFlash;
+      this.callbacks.onSonarHudFrame?.(this.sonarHudState);
+      this.sonarHudWasBusy = sonarBusyNow;
+    }
+
+    if (!this.descentBenchmarkActive) {
+      // Ship indicator (character mode only, > 60 m show, < 40 m hide)
+      if (this.playerMode === 'character') {
+        const shipDist = this.character.root.position.distanceTo(
+          this.physics.shipRoot.position,
+        );
+        if (shipDist > 60) {
+          this.shipIndicatorVisible = true;
+        } else if (shipDist < 40) {
+          this.shipIndicatorVisible = false;
+        }
+        if (this.shipIndicatorVisible) {
+          computeOffScreenIndicatorInto(
+            this.cameraRig.camera,
+            this.physics.shipRoot.position,
+            this.lastViewportW,
+            this.lastViewportH,
+            this.config.backdrop.indicatorMargin,
+            this.shipIndicator,
+            '#22d3ee',
+          );
+          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+          this.shipIndicatorHadActive = true;
+        } else if (this.shipIndicatorHadActive) {
+          this.shipIndicator.active = false;
+          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+          this.shipIndicatorHadActive = false;
+        }
+      } else {
+        this.shipIndicatorVisible = false;
+        if (this.shipIndicatorHadActive) {
+          this.shipIndicator.active = false;
+          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+          this.shipIndicatorHadActive = false;
+        }
+      }
+
+      // Station indicator (always visible at any distance, hidden inside gravity zone)
+      const stationState = this.stationManager.getStationState();
+      if (
+        (this.playerMode === 'character' &&
+          this.character.activeBody === 'station') ||
+        this.stationManager.isInsideGravityZone(focusPos)
+      ) {
+        this.stationIndicator.active = false;
+        this.stationIndicator.sonarFlash = 0;
+      } else {
+        computeOffScreenIndicatorInto(
+          this.cameraRig.camera,
+          stationState.center,
+          this.lastViewportW,
+          this.lastViewportH,
+          this.config.backdrop.indicatorMargin,
+          this.stationIndicator,
+          '#c084fc',
+        );
+        this.stationIndicator.sonarFlash = sonarStationFlash;
+      }
+      this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+    } else {
+      this.shipIndicatorVisible = false;
+      if (this.shipIndicatorHadActive) {
+        this.shipIndicator.active = false;
+        this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+        this.shipIndicatorHadActive = false;
+      }
+      this.stationIndicator.active = false;
+      this.stationIndicator.sonarFlash = 0;
+      this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+    }
+
     let tPoiHud = 0;
     let tAutosave = 0;
 
     if (!this.descentBenchmarkActive) {
       const tPoiHudStart = performance.now();
       if (!this.diagnostics.noPoiHudMarkers && !this.diagnostics.noPois) {
-        const candidates = this.poiManager.fillHudCandidates(focusPos, 400, elapsed);
+        this.poiHudTimer += dt;
+        if (this.poiHudTimer >= 0.1) {
+          this.poiHudTimer = 0;
+          const candidates = this.poiManager.fillHudCandidates(focusPos, 400, elapsed);
+          let anyActive = false;
+          for (let i = 0; i < 3; i++) {
+            const cand = candidates[i];
+            const marker = this.poiHudMarkers[i];
+            if (cand.id >= 0) {
+              computeOffScreenIndicatorInto(
+                this.cameraRig.camera,
+                cand.worldPos,
+                this.lastViewportW,
+                this.lastViewportH,
+                this.config.backdrop.indicatorMargin,
+                marker,
+                POI_COLORS[cand.type],
+              );
+              marker.type = cand.type;
+              marker.label = POI_LABELS[cand.type];
+              anyActive = true;
+            } else {
+              marker.active = false;
+            }
+          }
+          if (anyActive || this.poiHudHadActive) {
+            this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
+            this.poiHudHadActive = anyActive;
+          }
+        }
+      } else if (this.poiHudHadActive) {
         for (let i = 0; i < 3; i++) {
-          const cand = candidates[i];
-          const marker = this.poiHudMarkers[i];
-          if (cand.id >= 0) {
+          this.poiHudMarkers[i].active = false;
+        }
+        this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
+        this.poiHudHadActive = false;
+      }
+      if (!this.diagnostics.noPois && this.sonarRevealRemaining > 0) {
+        const sonarRange = getSonarRange(this.playerState.upgrades);
+        const sonarCands = this.poiManager.fillSonarCandidates(
+          focusPos,
+          sonarRange,
+          elapsed,
+        );
+        let anySonarActive = false;
+        for (let i = 0; i < this.sonarMarkers.length; i++) {
+          const cand = sonarCands[i];
+          const marker = this.sonarMarkers[i];
+          if (cand && cand.id >= 0) {
             computeOffScreenIndicatorInto(
               this.cameraRig.camera,
               cand.worldPos,
@@ -3234,16 +4100,25 @@ export class FlightEngine {
             );
             marker.type = cand.type;
             marker.label = POI_LABELS[cand.type];
+            anySonarActive = true;
           } else {
             marker.active = false;
           }
         }
-      } else {
-        for (let i = 0; i < 3; i++) {
-          this.poiHudMarkers[i].active = false;
+        if (anySonarActive || this.sonarMarkersHadActive) {
+          this.callbacks.onSonarMarkersFrame?.(
+            this.sonarMarkers,
+            sonarRevealAlpha,
+          );
+          this.sonarMarkersHadActive = anySonarActive;
         }
+      } else if (this.sonarMarkersHadActive) {
+        for (let i = 0; i < this.sonarMarkers.length; i++) {
+          this.sonarMarkers[i].active = false;
+        }
+        this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+        this.sonarMarkersHadActive = false;
       }
-      this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
       tPoiHud = performance.now() - tPoiHudStart;
 
       if (!this.benchmarkActive) {
@@ -3254,21 +4129,73 @@ export class FlightEngine {
       }
 
       const tSaveStart = performance.now();
-      if (!this.diagnostics.noAutosave) {
-        this.autosaveTimer += dt;
-        if (this.autosaveTimer >= 30) {
-          this.autosaveTimer = 0;
-          if (this.playerState.dirty) {
-            this.playerState.save();
-          }
+      if (!this.diagnostics.noAutosave && this.playerState.dirty) {
+        const fastFlight =
+          this.playerMode === 'ship' &&
+          this.physics.landing.state === 'flying' &&
+          physSpeed > 12;
+        if (!fastFlight) {
+          this.playerState.requestSave(tSaveStart, true);
         }
       }
       tAutosave = performance.now() - tSaveStart;
-    } else {
-      for (let i = 0; i < 3; i++) {
-        this.poiHudMarkers[i].active = false;
+
+      // Active explore mission target check + dedicated HUD marker
+      if (this.playerState.syncMissionHour()) {
+        this.lastTelemetryEmit = -1;
       }
-      this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
+      let activeExploreMission: StationMission | null = null;
+      const missions = this.playerState.activeMissions;
+      for (let i = 0; i < missions.length; i++) {
+        const m = missions[i];
+        if (m.type === 'explore' && !m.visited && m.poiId !== undefined) {
+          if (this.poiManager.getPoiWorldPos(m.poiId, _poiPos)) {
+            if (focusPos.distanceToSquared(_poiPos) <= 35 * 35) {
+              if (this.playerState.markExplorePoiVisited(m.poiId)) {
+                this.soundEngine.playCollect('ruin');
+                this.callbacks.onHudToast?.({
+                  text: 'Ruínas exploradas! Volte ao Despacho para entregar.',
+                  tone: 'success',
+                });
+                this.lastTelemetryEmit = -1;
+              }
+            } else if (!activeExploreMission) {
+              activeExploreMission = m;
+            }
+          }
+        }
+      }
+      if (activeExploreMission && activeExploreMission.poiId !== undefined && this.poiManager.getPoiWorldPos(activeExploreMission.poiId, _poiPos)) {
+        computeOffScreenIndicatorInto(
+          this.cameraRig.camera,
+          _poiPos,
+          this.lastViewportW,
+          this.lastViewportH,
+          this.config.backdrop.indicatorMargin,
+          this.missionMarker,
+          '#fbbf24',
+        );
+        this.missionMarker.label = activeExploreMission.poiSectorLabel ?? 'Ruínas (Missão)';
+        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+        this.missionMarkerHadActive = true;
+      } else if (this.missionMarkerHadActive) {
+        this.missionMarker.active = false;
+        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+        this.missionMarkerHadActive = false;
+      }
+    } else {
+      if (this.poiHudHadActive) {
+        for (let i = 0; i < 3; i++) {
+          this.poiHudMarkers[i].active = false;
+        }
+        this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
+        this.poiHudHadActive = false;
+      }
+      if (this.missionMarkerHadActive) {
+        this.missionMarker.active = false;
+        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+        this.missionMarkerHadActive = false;
+      }
       this.resetCollectState();
       this.callbacks.onCollectHudFrame?.(this.collectHudState);
     }
@@ -3476,6 +4403,34 @@ export class FlightEngine {
     }
   };
 
+  private emitFuelHullIfChanged(): void {
+    const snap = this.playerState;
+    const maxFuel = Math.max(snap.getMaxFuel(), 1);
+    const fuelPct = Math.round(
+      Math.min(100, Math.max(0, (snap.fuel / maxFuel) * 100)),
+    );
+    const hullPct = Math.round(
+      Math.min(100, Math.max(0, snap.hull)),
+    );
+    const reserve = snap.isReserveMode();
+    if (
+      fuelPct !== this.lastEmittedFuelPct ||
+      hullPct !== this.lastEmittedHullPct ||
+      reserve !== this.lastEmittedReserve
+    ) {
+      this.lastEmittedFuelPct = fuelPct;
+      this.lastEmittedHullPct = hullPct;
+      this.lastEmittedReserve = reserve;
+      this.callbacks.onFuelHullFrame?.(
+        snap.fuel,
+        maxFuel,
+        snap.hull,
+        100,
+        reserve,
+      );
+    }
+  }
+
   private emitTelemetry(): void {
     const focusPos =
       this.playerMode === 'character'
@@ -3525,6 +4480,7 @@ export class FlightEngine {
         this.physics.shipRoot.position,
         this.physics.velocity,
         this.planetManager,
+        this.stationManager,
       );
       canLand = evalRes.canLand;
       landHint = evalRes.hint;
@@ -3558,19 +4514,17 @@ export class FlightEngine {
       this.playerMode === 'character'
         ? this.character.altitude
         : this.physics.shipAltitude;
+    const charOffPlanet =
+      this.playerMode === 'character' &&
+      (this.character.activeBody === 'moon' ||
+        this.character.activeBody === 'station');
 
     this.callbacks.onTelemetry({
       speed,
       altitude,
       headingDeg: heading,
-      inSpace:
-        this.playerMode === 'character' && this.character.activeBody === 'moon'
-          ? true
-          : this.physics.inSpace,
-      atmospherePct:
-        this.playerMode === 'character' && this.character.activeBody === 'moon'
-          ? 0
-          : this.physics.atmospherePct,
+      inSpace: charOffPlanet ? true : this.physics.inSpace,
+      atmospherePct: charOffPlanet ? 0 : this.physics.atmospherePct,
       biome,
       planetPatches: this.planetManager.patchCount,
       targetDistance: targetDist,
@@ -3602,6 +4556,9 @@ export class FlightEngine {
       landHint,
       collectAvailable: this.collectHudState.available,
       collectLabel: this.collectHudState.label,
+      nearStationInteract: this.nearStationInteract,
+      stationInteractKiosk: this.stationInteractKiosk,
+      stationInteractLabel: this.stationInteractLabel,
       player: this.playerState.createSnapshot(),
       indicator:
         this.lastIndicator ??
@@ -3625,6 +4582,7 @@ export class FlightEngine {
     window.removeEventListener('resize', this.boundOnResize);
     window.removeEventListener('orientationchange', this.boundOnResize);
     window.visualViewport?.removeEventListener('resize', this.boundOnResize);
+    window.removeEventListener('beforeunload', this.boundOnBeforeUnload);
     this.renderer.domElement.removeEventListener(
       'webglcontextlost',
       this.boundOnContextLost,
@@ -3642,12 +4600,14 @@ export class FlightEngine {
     this.debugGearMat.dispose();
     this.debugTreeMat.dispose();
 
+    this.playerState.cancelScheduledSave();
     if (this.playerState.dirty) {
       this.playerState.save();
     }
     this.inputController.dispose();
     this.weaponsSystem.dispose();
     this.particleSystem.dispose();
+    this.stationManager.dispose();
     this.poiManager.dispose();
     this.floraManager.dispose();
     this.character.dispose();

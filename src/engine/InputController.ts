@@ -48,6 +48,7 @@ export class InputController {
   private readonly onToggleJetpack?: () => void;
   private readonly onToggleDampeners?: () => void;
   private readonly onToggleCharacterCamera?: () => void;
+  private readonly onTriggerSonar?: () => void;
 
   private playerMode: PlayerMode = 'ship';
   private keysDown = new Set<string>();
@@ -114,6 +115,7 @@ export class InputController {
       onToggleJetpack?: () => void;
       onToggleDampeners?: () => void;
       onToggleCharacterCamera?: () => void;
+      onTriggerSonar?: () => void;
     },
   ) {
     this.domElement = domElement;
@@ -124,6 +126,7 @@ export class InputController {
     this.onToggleJetpack = options.onToggleJetpack;
     this.onToggleDampeners = options.onToggleDampeners;
     this.onToggleCharacterCamera = options.onToggleCharacterCamera;
+    this.onTriggerSonar = options.onTriggerSonar;
 
     this.boundOnBlur = () => this.releaseAllInputs();
     this.boundOnVisibilityChange = () => {
@@ -229,7 +232,7 @@ export class InputController {
 
     let pitchInput = this.virtualInputs.pitch;
     if (this.keysDown.has('KeyE') || this.keysDown.has('KeyR')) pitchInput += 1;
-    if (this.keysDown.has('KeyQ') || this.keysDown.has('KeyC')) pitchInput -= 1;
+    if (this.keysDown.has('KeyC')) pitchInput -= 1;
     pitchInput = THREE.MathUtils.clamp(pitchInput, -1, 1);
     if (invertPitch) pitchInput = -pitchInput;
 
@@ -327,6 +330,8 @@ export class InputController {
     if (!e.repeat) {
       if (e.code === 'KeyL') {
         this.onLandToggle?.();
+      } else if (e.code === 'KeyQ' && tag !== 'INPUT') {
+        this.onTriggerSonar?.();
       } else if (this.playerMode === 'character') {
         if (e.code === 'KeyX' || e.code === 'KeyJ') {
           this.onToggleJetpack?.();

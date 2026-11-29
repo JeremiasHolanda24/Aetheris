@@ -3,9 +3,14 @@ import { CharacterCameraMode, PlanetParams } from '../types/simulation';
 import { CharacterModelHandle, createCharacterModel } from './CharacterModel';
 import { FloraManager, TreeCollider } from './FloraManager';
 import { CharacterInputSample } from './InputController';
-import { LandingBody } from './LandingController';
+import {
+  GravitySurfaceSample,
+  LandingBody,
+  sampleDominantGravitySurface,
+} from './GravitySurface';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
 import { ShipColliderBox } from './proceduralModels';
+import { SpaceStationManager } from './SpaceStationManager';
 
 const CHAR_COLLIDER_RADIUS = 0.35;
 const CHAR_COLLIDER_HEIGHT = 1.66;
@@ -29,11 +34,172 @@ const _basisMat = new THREE.Matrix4();
 const _backDir = new THREE.Vector3();
 const _localPos = new THREE.Vector3();
 const _localVel = new THREE.Vector3();
+const _stationLocalPos = new THREE.Vector3();
 const _treeDiff = new THREE.Vector3();
 const _treeAxis = new THREE.Vector3();
 const _treeRadial = new THREE.Vector3();
 const _unitX = new THREE.Vector3(1, 0, 0);
 const _unitY = new THREE.Vector3(0, 1, 0);
+
+const _gravSample: GravitySurfaceSample = {
+  body: 'planet',
+  gravityAccel: 15.5,
+  surfacePoint: new THREE.Vector3(),
+  surfaceNormal: new THREE.Vector3(0, 1, 0),
+  surfaceVelocity: new THREE.Vector3(),
+  altitude: 0,
+  slopeDeg: 0,
+  isWater: false,
+  insideStationBay: false,
+  platformIndex: -1,
+};
+
+function resolveCylinderObbColliders(
+  localPos: THREE.Vector3,
+  localVel: THREE.Vector3,
+  colliders: readonly ShipColliderBox[],
+  applyGearCheck: boolean,
+  shipGearActive: boolean,
+  wasGrounded: boolean,
+  jetpackEnabled: boolean,
+): boolean {
+  let landedOnBox = false;
+  const radSqLimit = CHAR_COLLIDER_RADIUS * CHAR_COLLIDER_RADIUS;
+
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (applyGearCheck && box.requiresGear && !shipGearActive) continue;
+
+      let px = localPos.x;
+      let pz = localPos.z;
+      let minX = box.min.x;
+      let maxX = box.max.x;
+      let minZ = box.min.z;
+      let maxZ = box.max.z;
+      let cosY = 1;
+      let sinY = 0;
+      const rotated =
+        Boolean(box.hasYaw) &&
+        box.cx !== undefined &&
+        box.cz !== undefined &&
+        box.hx !== undefined &&
+        box.hz !== undefined &&
+        box.cosYaw !== undefined &&
+        box.sinYaw !== undefined;
+
+      if (rotated) {
+        const dx0 = localPos.x - box.cx!;
+        const dz0 = localPos.z - box.cz!;
+        cosY = box.cosYaw!;
+        sinY = box.sinYaw!;
+        px = dx0 * cosY - dz0 * sinY;
+        pz = dx0 * sinY + dz0 * cosY;
+        minX = -box.hx!;
+        maxX = box.hx!;
+        minZ = -box.hz!;
+        maxZ = box.hz!;
+      }
+
+      const cx = THREE.MathUtils.clamp(px, minX, maxX);
+      const cz = THREE.MathUtils.clamp(pz, minZ, maxZ);
+      const dx = px - cx;
+      const dz = pz - cz;
+      const distXZSq = dx * dx + dz * dz;
+      if (distXZSq >= radSqLimit) continue;
+
+      const charMinY = localPos.y;
+      const charMaxY = charMinY + CHAR_COLLIDER_HEIGHT;
+
+      const stepDiff = box.max.y - charMinY;
+      if (
+        charMinY >= box.max.y - 0.04 &&
+        charMinY <= box.max.y + 0.03 &&
+        localVel.y <= 0.1
+      ) {
+        localPos.y = box.max.y;
+        if (localVel.y < 0) localVel.y = 0;
+        landedOnBox = true;
+        continue;
+      }
+
+      let penXZ: number;
+      let pushLocalX = 0;
+      let pushLocalZ = 0;
+      if (distXZSq > 1e-10) {
+        const distXZ = Math.sqrt(distXZSq);
+        penXZ = CHAR_COLLIDER_RADIUS - distXZ;
+        pushLocalX = dx / distXZ;
+        pushLocalZ = dz / distXZ;
+      } else {
+        const toMinX = px - minX + CHAR_COLLIDER_RADIUS;
+        const toMaxX = maxX - px + CHAR_COLLIDER_RADIUS;
+        const toMinZ = pz - minZ + CHAR_COLLIDER_RADIUS;
+        const toMaxZ = maxZ - pz + CHAR_COLLIDER_RADIUS;
+        penXZ = toMinX;
+        pushLocalX = -1;
+        pushLocalZ = 0;
+        if (toMaxX < penXZ) {
+          penXZ = toMaxX;
+          pushLocalX = 1;
+          pushLocalZ = 0;
+        }
+        if (toMinZ < penXZ) {
+          penXZ = toMinZ;
+          pushLocalX = 0;
+          pushLocalZ = -1;
+        }
+        if (toMaxZ < penXZ) {
+          penXZ = toMaxZ;
+          pushLocalX = 0;
+          pushLocalZ = 1;
+        }
+      }
+
+      if (
+        stepDiff > 0 &&
+        stepDiff < SHIP_STEP_HEIGHT &&
+        charMinY >= box.min.y - 0.05 &&
+        (wasGrounded ||
+          (!jetpackEnabled && localVel.y <= 1.2) ||
+          penXZ >= stepDiff)
+      ) {
+        localPos.y = box.max.y;
+        if (localVel.y < 0) localVel.y = 0;
+        landedOnBox = true;
+        continue;
+      }
+
+      if (charMaxY <= box.min.y || charMinY >= box.max.y) continue;
+
+      const penDown = charMaxY - box.min.y;
+      if (
+        charMinY < box.min.y &&
+        penDown < penXZ &&
+        (localVel.y > 0.05 || penDown < 0.35)
+      ) {
+        localPos.y -= penDown;
+        if (localVel.y > 0) localVel.y = 0;
+      } else {
+        const pushX = rotated
+          ? pushLocalX * cosY + pushLocalZ * sinY
+          : pushLocalX;
+        const pushZ = rotated
+          ? -pushLocalX * sinY + pushLocalZ * cosY
+          : pushLocalZ;
+        localPos.x += pushX * penXZ;
+        localPos.z += pushZ * penXZ;
+        const inward = localVel.x * pushX + localVel.z * pushZ;
+        if (inward < 0) {
+          localVel.x -= pushX * inward;
+          localVel.z -= pushZ * inward;
+        }
+      }
+    }
+  }
+
+  return landedOnBox;
+}
 
 export class CharacterController {
   public readonly root = new THREE.Group();
@@ -124,6 +290,7 @@ export class CharacterController {
     shipQuat: THREE.Quaternion,
     body: LandingBody,
     planetManager: PlanetTerrainManager,
+    stationManager?: SpaceStationManager,
   ): void {
     this.activeBody = body;
     this.jetpackEnabled = false;
@@ -140,7 +307,26 @@ export class CharacterController {
       .addScaledVector(_shipRight, -3.6)
       .addScaledVector(_shipFwd, 0.3);
 
-    if (body === 'moon') {
+    if (body === 'station' && stationManager) {
+      const st = stationManager.getStationState();
+      this.hasMoonTrack = false;
+      stationManager.worldToLocal(this.root.position, _stationLocalPos);
+      const platIdx = stationManager.getNearestPlatformIndexLocal(
+        _stationLocalPos.x,
+        _stationLocalPos.z,
+      );
+      _stationLocalPos.y = 0;
+      stationManager.clampToPlatformSafeLocal(
+        platIdx,
+        _stationLocalPos.x,
+        _stationLocalPos.z,
+        1.2,
+        _stationLocalPos,
+      );
+      stationManager.localToWorld(_stationLocalPos, this.root.position);
+      this.upDir.copy(st.up);
+      this.velocity.set(0, 0, 0);
+    } else if (body === 'moon') {
       const moon = planetManager.getMoonState();
       this.prevMoonPos.copy(moon.center);
       this.prevMoonQuat.copy(moon.moonQuat);
@@ -205,6 +391,7 @@ export class CharacterController {
       cameraMode: CharacterCameraMode;
       planet: PlanetParams;
       planetManager: PlanetTerrainManager;
+      stationManager?: SpaceStationManager;
       floraManager?: FloraManager;
       floraEnabled?: boolean;
       shipPos: THREE.Vector3;
@@ -218,8 +405,8 @@ export class CharacterController {
     const {
       inputs,
       cameraMode,
-      planet,
       planetManager,
+      stationManager,
       floraManager,
       floraEnabled,
       shipPos,
@@ -229,16 +416,18 @@ export class CharacterController {
     } = params;
 
     const wasGrounded = this.grounded;
-
     const moon = planetManager.getMoonState();
 
-    // Determine dominant gravitational body (planet vs moon)
-    const distToPlanet = this.root.position.length();
-    const distToMoon = this.root.position.distanceTo(moon.center);
-    const planetAltEst = distToPlanet - planet.planetRadius;
-    const moonAltEst = distToMoon - moon.radius;
-    const onMoon = moonAltEst < planetAltEst && moonAltEst < 120;
-    this.activeBody = onMoon ? 'moon' : 'planet';
+    // Determine dominant gravitational body (planet vs moon vs station)
+    sampleDominantGravitySurface(
+      this.root.position,
+      planetManager,
+      stationManager,
+      _gravSample,
+    );
+    this.activeBody = _gravSample.body;
+    const onMoon = this.activeBody === 'moon';
+    const onStation = this.activeBody === 'station' && Boolean(stationManager);
 
     if (onMoon) {
       if (this.hasMoonTrack) {
@@ -261,13 +450,17 @@ export class CharacterController {
       _bodyCenter.set(0, 0, 0);
     }
 
-    // Update local spherical up basis
-    this.upDir.subVectors(this.root.position, _bodyCenter);
-    const bodyDist = this.upDir.length();
-    if (bodyDist > 0.0001) {
-      this.upDir.divideScalar(bodyDist);
+    // Update local up basis
+    if (onStation && stationManager) {
+      this.upDir.copy(stationManager.getStationState().up);
     } else {
-      this.upDir.copy(_unitY);
+      this.upDir.subVectors(this.root.position, _bodyCenter);
+      const bodyDist = this.upDir.length();
+      if (bodyDist > 0.0001) {
+        this.upDir.divideScalar(bodyDist);
+      } else {
+        this.upDir.copy(_unitY);
+      }
     }
 
     // Look yaw & pitch (mouse/touch drag + optional arrow keys)
@@ -347,8 +540,8 @@ export class CharacterController {
           _relVel.set(0, 0, 0);
         }
       } else {
-        // Dampeners off: planetary gravity pulls character while coasting
-        const grav = onMoon ? 5.6 : 14.5;
+        // Dampeners off: planetary/station gravity pulls character while coasting
+        const grav = onStation ? 8.7 : onMoon ? 5.6 : 14.5;
         _relVel.addScaledVector(this.upDir, -grav * dt);
         _relVel.multiplyScalar(Math.exp(-0.08 * dt));
       }
@@ -391,11 +584,12 @@ export class CharacterController {
       }
 
       if (inputs.jumpEdge && this.grounded) {
-        _vertVel.copy(this.upDir).multiplyScalar(onMoon ? 6.2 : 7.8);
+        const jumpImpulse = onStation ? 6.6 : onMoon ? 6.2 : 7.8;
+        _vertVel.copy(this.upDir).multiplyScalar(jumpImpulse);
         this.grounded = false;
       }
 
-      const grav = onMoon ? 5.8 : 15.5;
+      const grav = onStation ? _gravSample.gravityAccel : onMoon ? 5.8 : 15.5;
       _vertVel.addScaledVector(this.upDir, -grav * dt);
       _relVel.copy(_horizVel).add(_vertVel);
     }
@@ -408,35 +602,86 @@ export class CharacterController {
       this.root.position.addScaledVector(this.velocity, dt);
     }
 
-    // Terrain / Moon ground collision
-    this.upDir.subVectors(this.root.position, _bodyCenter);
-    const newDist = this.upDir.length();
-    if (newDist > 0.0001) {
-      this.upDir.divideScalar(newDist);
-    } else {
-      this.upDir.copy(_unitY);
-    }
+    // Ground & Station Structure Collision
+    if (onStation && stationManager) {
+      const st = stationManager.getStationState();
+      this.upDir.copy(st.up);
+      stationManager.worldToLocal(this.root.position, _localPos);
+      _localVel.copy(_relVel).applyQuaternion(st.invQuaternion);
 
-    const groundR = onMoon
-      ? moon.radius
-      : planetManager.getRenderedSurfaceRadiusAt(
-          this.upDir.x,
-          this.upDir.y,
-          this.upDir.z,
-        );
-    const alt = newDist - groundR;
+      const landedOnStation = resolveCylinderObbColliders(
+        _localPos,
+        _localVel,
+        stationManager.colliders,
+        false,
+        false,
+        wasGrounded,
+        this.jetpackEnabled,
+      );
 
-    if (alt <= 0.02) {
-      this.root.position.copy(_bodyCenter).addScaledVector(this.upDir, groundR);
-      const radialVel = _relVel.dot(this.upDir);
-      if (radialVel < 0) {
-        _relVel.addScaledVector(this.upDir, -radialVel);
+      // Alien NPC cylinder colliders
+      const npcs = stationManager.npcColliders;
+      for (let i = 0; i < npcs.length; i++) {
+        const npc = npcs[i];
+        if (
+          _localPos.y >= npc.height ||
+          _localPos.y + CHAR_COLLIDER_HEIGHT <= 0
+        ) {
+          continue;
+        }
+        const dx = _localPos.x - npc.x;
+        const dz = _localPos.z - npc.z;
+        const minDist = CHAR_COLLIDER_RADIUS + npc.radius;
+        const distSq = dx * dx + dz * dz;
+        if (distSq >= minDist * minDist) continue;
+        const dist = Math.sqrt(distSq);
+        const nx = dist > 1e-4 ? dx / dist : 1;
+        const nz = dist > 1e-4 ? dz / dist : 0;
+        const pen = minDist - dist;
+        _localPos.x += nx * pen;
+        _localPos.z += nz * pen;
+        const inward = _localVel.x * nx + _localVel.z * nz;
+        if (inward < 0) {
+          _localVel.x -= nx * inward;
+          _localVel.z -= nz * inward;
+        }
       }
-      this.grounded = true;
-      this.altitude = 0;
+
+      stationManager.localToWorld(_localPos, this.root.position);
+      _relVel.copy(_localVel).applyQuaternion(st.quaternion);
+      this.grounded = landedOnStation;
+      this.altitude = Math.max(0, _localPos.y);
     } else {
-      this.grounded = false;
-      this.altitude = alt;
+      // Terrain / Moon ground collision
+      this.upDir.subVectors(this.root.position, _bodyCenter);
+      const newDist = this.upDir.length();
+      if (newDist > 0.0001) {
+        this.upDir.divideScalar(newDist);
+      } else {
+        this.upDir.copy(_unitY);
+      }
+
+      const groundR = onMoon
+        ? moon.radius
+        : planetManager.getRenderedSurfaceRadiusAt(
+            this.upDir.x,
+            this.upDir.y,
+            this.upDir.z,
+          );
+      const alt = newDist - groundR;
+
+      if (alt <= 0.02) {
+        this.root.position.copy(_bodyCenter).addScaledVector(this.upDir, groundR);
+        const radialVel = _relVel.dot(this.upDir);
+        if (radialVel < 0) {
+          _relVel.addScaledVector(this.upDir, -radialVel);
+        }
+        this.grounded = true;
+        this.altitude = 0;
+      } else {
+        this.grounded = false;
+        this.altitude = alt;
+      }
     }
 
     // Ship local-space OBB collisions (cylinder radius 0.35, height 1.66 + 0.40 step-up)
@@ -450,132 +695,46 @@ export class CharacterController {
         .applyQuaternion(_invShipQuat);
       _localVel.copy(_relVel).applyQuaternion(_invShipQuat);
 
-      let landedOnShip = false;
-      const radSqLimit = CHAR_COLLIDER_RADIUS * CHAR_COLLIDER_RADIUS;
-
-      for (let iter = 0; iter < 2; iter++) {
-        for (let i = 0; i < shipColliders.length; i++) {
-          const box = shipColliders[i];
-          if (box.requiresGear && !shipGearActive) continue;
-
-          const cx = THREE.MathUtils.clamp(_localPos.x, box.min.x, box.max.x);
-          const cz = THREE.MathUtils.clamp(_localPos.z, box.min.z, box.max.z);
-          const dx = _localPos.x - cx;
-          const dz = _localPos.z - cz;
-          const distXZSq = dx * dx + dz * dz;
-          if (distXZSq >= radSqLimit) continue;
-
-          const charMinY = _localPos.y;
-          const charMaxY = charMinY + CHAR_COLLIDER_HEIGHT;
-
-          // 1. Standing on top or stepping up (< 0.40) onto ship surface
-          const stepDiff = box.max.y - charMinY;
-          if (
-            charMinY >= box.max.y - 0.04 &&
-            charMinY <= box.max.y + 0.03 &&
-            _localVel.y <= 0.1
-          ) {
-            _localPos.y = box.max.y;
-            if (_localVel.y < 0) _localVel.y = 0;
-            landedOnShip = true;
-            continue;
-          }
-
-          let penXZ: number;
-          let pushX = 0;
-          let pushZ = 0;
-          if (distXZSq > 1e-10) {
-            const distXZ = Math.sqrt(distXZSq);
-            penXZ = CHAR_COLLIDER_RADIUS - distXZ;
-            pushX = dx / distXZ;
-            pushZ = dz / distXZ;
-          } else {
-            const toMinX = _localPos.x - box.min.x + CHAR_COLLIDER_RADIUS;
-            const toMaxX = box.max.x - _localPos.x + CHAR_COLLIDER_RADIUS;
-            const toMinZ = _localPos.z - box.min.z + CHAR_COLLIDER_RADIUS;
-            const toMaxZ = box.max.z - _localPos.z + CHAR_COLLIDER_RADIUS;
-            penXZ = toMinX;
-            pushX = -1;
-            pushZ = 0;
-            if (toMaxX < penXZ) {
-              penXZ = toMaxX;
-              pushX = 1;
-              pushZ = 0;
-            }
-            if (toMinZ < penXZ) {
-              penXZ = toMinZ;
-              pushX = 0;
-              pushZ = -1;
-            }
-            if (toMaxZ < penXZ) {
-              penXZ = toMaxZ;
-              pushX = 0;
-              pushZ = 1;
-            }
-          }
-
-          if (
-            stepDiff > 0 &&
-            stepDiff < SHIP_STEP_HEIGHT &&
-            charMinY >= box.min.y - 0.05 &&
-            (wasGrounded ||
-              (!this.jetpackEnabled && _localVel.y <= 1.2) ||
-              penXZ >= stepDiff)
-          ) {
-            _localPos.y = box.max.y;
-            if (_localVel.y < 0) _localVel.y = 0;
-            landedOnShip = true;
-            continue;
-          }
-
-          if (charMaxY <= box.min.y || charMinY >= box.max.y) continue;
-
-          // 2. Underside head bump vs lateral wall push (never teleport up if stepDiff >= 0.40)
-          const penDown = charMaxY - box.min.y;
-          if (
-            charMinY < box.min.y &&
-            penDown < penXZ &&
-            (_localVel.y > 0.05 || penDown < 0.35)
-          ) {
-            _localPos.y -= penDown;
-            if (_localVel.y > 0) _localVel.y = 0;
-          } else {
-            _localPos.x += pushX * penXZ;
-            _localPos.z += pushZ * penXZ;
-            const inward = _localVel.x * pushX + _localVel.z * pushZ;
-            if (inward < 0) {
-              _localVel.x -= pushX * inward;
-              _localVel.z -= pushZ * inward;
-            }
-          }
-        }
-      }
+      const landedOnShip = resolveCylinderObbColliders(
+        _localPos,
+        _localVel,
+        shipColliders,
+        true,
+        shipGearActive,
+        wasGrounded,
+        this.jetpackEnabled,
+      );
 
       this.root.position.copy(_localPos).applyQuaternion(shipQuat).add(shipPos);
       _relVel.copy(_localVel).applyQuaternion(shipQuat);
 
       if (landedOnShip) {
         this.grounded = true;
-        this.upDir.subVectors(this.root.position, _bodyCenter);
-        const shipSurfDist = this.upDir.length();
-        if (shipSurfDist > 0.0001) {
-          this.upDir.divideScalar(shipSurfDist);
+        if (onStation && stationManager) {
+          stationManager.worldToLocal(this.root.position, _stationLocalPos);
+          this.altitude = Math.max(0, _stationLocalPos.y);
         } else {
-          this.upDir.copy(_unitY);
+          this.upDir.subVectors(this.root.position, _bodyCenter);
+          const shipSurfDist = this.upDir.length();
+          if (shipSurfDist > 0.0001) {
+            this.upDir.divideScalar(shipSurfDist);
+          } else {
+            this.upDir.copy(_unitY);
+          }
+          const localGroundR = onMoon
+            ? moon.radius
+            : planetManager.getRenderedSurfaceRadiusAt(
+                this.upDir.x,
+                this.upDir.y,
+                this.upDir.z,
+              );
+          this.altitude = Math.max(0, shipSurfDist - localGroundR);
         }
-        const localGroundR = onMoon
-          ? moon.radius
-          : planetManager.getRenderedSurfaceRadiusAt(
-              this.upDir.x,
-              this.upDir.y,
-              this.upDir.z,
-            );
-        this.altitude = Math.max(0, shipSurfDist - localGroundR);
       }
     }
 
-    // Tree trunk collisions on planet
-    if (!onMoon && floraManager && floraEnabled && this.altitude < 24) {
+    // Tree trunk collisions on planet ONLY
+    if (this.activeBody === 'planet' && floraManager && floraEnabled && this.altitude < 24) {
       const treeCount = floraManager.queryTrees(
         this.root.position,
         this.nearbyTrees,

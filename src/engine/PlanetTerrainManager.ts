@@ -223,8 +223,11 @@ export class PlanetTerrainManager {
   private sharedIndices: THREE.BufferAttribute;
   private sharedUvs: THREE.BufferAttribute;
   private noiseTexture: THREE.DataTexture;
-  private terrainMaterial: THREE.MeshStandardMaterial;
+  private terrainMaterial: THREE.MeshLambertMaterial;
+  private standardTerrainMaterial: THREE.MeshStandardMaterial | null = null;
   private unlitTerrainMaterial: THREE.MeshBasicMaterial;
+  private useStandardTerrain = false;
+  private loggedLambertFragShader = false;
   private contourUniform = { value: 1.0 };
   private grassDetailUniform = { value: 1.0 };
   private highDetailScaleUniform = { value: 1.0 };
@@ -240,6 +243,9 @@ export class PlanetTerrainManager {
   public readonly horizonFogColorUniform = { value: new THREE.Color(0x0e2547) };
   public readonly horizonFogParamsUniform = {
     value: new THREE.Vector3(95, 175, 1.0),
+  };
+  private skyAtmoLightUniform = {
+    value: new THREE.Vector4(0.18, 0.34, 0.62, 0.72),
   };
   private morphRangeUniform = { value: new THREE.Vector2(55, 155) };
 
@@ -268,7 +274,7 @@ export class PlanetTerrainManager {
   private moonPivot = new THREE.Group();
   private moonMesh: THREE.Mesh;
   private moonGeo: THREE.IcosahedronGeometry;
-  private moonMat: THREE.MeshStandardMaterial;
+  private moonMat: THREE.MeshLambertMaterial;
   private readonly moonCenter = new THREE.Vector3();
   private readonly moonVelocity = new THREE.Vector3();
   private readonly moonWorldQuat = new THREE.Quaternion();
@@ -322,11 +328,8 @@ export class PlanetTerrainManager {
     this.planetRadiusUniform.value = initialParams.planetRadius;
     this.invMaxHeightUniform.value = 1 / Math.max(initialParams.maxHeight, 0.001);
 
-    this.terrainMaterial = new THREE.MeshStandardMaterial({
+    this.terrainMaterial = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.72,
-      metalness: 0.12,
-      envMapIntensity: 0.16,
       emissive: new THREE.Color(0x050810),
       emissiveIntensity: 0.04,
       wireframe: initialParams.wireframe,
@@ -341,251 +344,9 @@ export class PlanetTerrainManager {
     });
 
     this.contourUniform.value = initialParams.showContours ? 1.0 : 0.0;
-    this.terrainMaterial.customProgramCacheKey = () => 'planet-terrain-opt-v5';
-
+    this.terrainMaterial.customProgramCacheKey = () => 'planet-terrain-lambert-v3';
     this.terrainMaterial.onBeforeCompile = (shader) => {
-      shader.uniforms.uShowContours = this.contourUniform;
-      shader.uniforms.uNoiseTex = { value: this.noiseTexture };
-      shader.uniforms.uGrassDetail = this.grassDetailUniform;
-      shader.uniforms.uHighDetailScale = this.highDetailScaleUniform;
-      shader.uniforms.uBumpEnabled = this.bumpEnabledUniform;
-      shader.uniforms.uTime = this.timeUniform;
-      shader.uniforms.uPlanetRadius = this.planetRadiusUniform;
-      shader.uniforms.uInvMaxHeight = this.invMaxHeightUniform;
-      shader.uniforms.uDiagNoGrass = this.diagNoGrassUniform;
-      shader.uniforms.uDiagNoContours = this.diagNoContoursUniform;
-      shader.uniforms.uDiagNoPixelBiome = this.diagNoPixelBiomeUniform;
-      shader.uniforms.uDiagNoNoise = this.diagNoNoiseUniform;
-      shader.uniforms.uDiagNoTexture = this.diagNoTextureUniform;
-      shader.uniforms.uHorizonFogColor = this.horizonFogColorUniform;
-      shader.uniforms.uHorizonFogParams = this.horizonFogParamsUniform;
-      shader.uniforms.uMorphRange = this.morphRangeUniform;
-
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          attribute vec4 aTerrainData;
-          attribute vec4 aMorph;
-          varying highp vec3 vPlanetPos;
-          varying mediump vec3 vPlanetNormal;
-          varying mediump vec4 vTerrainData;
-          varying mediump float vHeightFactor;
-          varying mediump float vCamDist;
-          varying mediump float vDetailFade;
-          uniform float uPlanetRadius;
-          uniform float uInvMaxHeight;
-          uniform vec2 uMorphRange;`,
-        )
-        .replace(
-          '#include <beginnormal_vertex>',
-          `#include <beginnormal_vertex>
-          float planetCamDistV = distance(cameraPosition, (modelMatrix * vec4(position, 1.0)).xyz);
-          float morphT = smoothstep(uMorphRange.x, uMorphRange.y, planetCamDistV);
-          objectNormal = normalize(mix(objectNormal, aMorph.yzw, morphT));`,
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-          transformed += normalize(position) * (aMorph.x * morphT);`,
-        )
-        .replace(
-          '#include <worldpos_vertex>',
-          `#include <worldpos_vertex>
-          vec4 planetWp = modelMatrix * vec4(transformed, 1.0);
-          vPlanetPos = planetWp.xyz;
-          vPlanetNormal = normalize(mat3(modelMatrix) * objectNormal);
-          vTerrainData = aTerrainData;
-          vHeightFactor = clamp((length(planetWp.xyz) - uPlanetRadius) * uInvMaxHeight, -1.0, 1.0);
-          vCamDist = distance(cameraPosition, planetWp.xyz);
-          vDetailFade = 1.0 - smoothstep(70.0, 120.0, vCamDist);`,
-        );
-
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-          varying highp vec3 vPlanetPos;
-          varying mediump vec3 vPlanetNormal;
-          varying mediump vec4 vTerrainData;
-          varying mediump float vHeightFactor;
-          varying mediump float vCamDist;
-          varying mediump float vDetailFade;
-          uniform mediump float uShowContours;
-          uniform mediump float uGrassDetail;
-          uniform mediump float uHighDetailScale;
-          uniform mediump float uBumpEnabled;
-          uniform mediump float uTime;
-          uniform mediump float uDiagNoGrass;
-          uniform mediump float uDiagNoContours;
-          uniform mediump float uDiagNoPixelBiome;
-          uniform mediump float uDiagNoNoise;
-          uniform mediump float uDiagNoTexture;
-          uniform mediump vec3 uHorizonFogColor;
-          uniform mediump vec3 uHorizonFogParams;
-          uniform sampler2D uNoiseTex;
-
-          mediump vec3 grassPerturbNormalArb(vec3 surf_pos, vec3 surf_norm, mediump vec2 dHdxy, float faceDir) {
-            vec3 dPosX = dFdx(surf_pos.xyz);
-            vec3 dPosY = dFdy(surf_pos.xyz);
-            float lenX = length(dPosX);
-            float lenY = length(dPosY);
-            if (lenX < 1e-6 || lenY < 1e-6) return surf_norm;
-            vec3 vSigmaX = dPosX / lenX;
-            vec3 vSigmaY = dPosY / lenY;
-            vec3 vN = surf_norm;
-            vec3 R1 = cross(vSigmaY, vN);
-            vec3 R2 = cross(vN, vSigmaX);
-            float fDet = dot(vSigmaX, R1) * faceDir;
-            float denom = abs(fDet);
-            if (denom < 1e-6) return surf_norm;
-            vec3 vGrad = sign(fDet) * (dHdxy.x * R1 + dHdxy.y * R2);
-            return normalize(denom * surf_norm - vGrad);
-          }`,
-        )
-        .replace(
-          '#include <color_fragment>',
-          `#include <color_fragment>
-          mediump float grassBumpH = 0.0;
-          mediump float grassNearFade = 0.0;
-          mediump float highDetail = uGrassDetail * uHighDetailScale;
-          mediump float vGrass = vTerrainData.x;
-          mediump vec4 noiseVal = vec4(0.5, 0.5, 0.5, 0.0);
-          mediump float flowerRaw = 0.0;
-
-          if (uDiagNoNoise < 0.5 && uDiagNoTexture < 0.5) {
-            mediump vec3 an = abs(vPlanetNormal);
-            highp vec2 uv1;
-            highp vec2 uv2;
-            mediump float w1;
-            mediump float w2;
-            if (an.y >= an.x && an.y >= an.z) {
-              uv1 = vPlanetPos.xz;
-              w1 = an.y;
-              if (an.x >= an.z) {
-                uv2 = vPlanetPos.yz;
-                w2 = an.x;
-              } else {
-                uv2 = vPlanetPos.xy;
-                w2 = an.z;
-              }
-            } else if (an.x >= an.y && an.x >= an.z) {
-              uv1 = vPlanetPos.yz;
-              w1 = an.x;
-              if (an.y >= an.z) {
-                uv2 = vPlanetPos.xz;
-                w2 = an.y;
-              } else {
-                uv2 = vPlanetPos.xy;
-                w2 = an.z;
-              }
-            } else {
-              uv1 = vPlanetPos.xy;
-              w1 = an.z;
-              if (an.y >= an.x) {
-                uv2 = vPlanetPos.xz;
-                w2 = an.y;
-              } else {
-                uv2 = vPlanetPos.yz;
-                w2 = an.x;
-              }
-            }
-            w1 = max(w1 - 0.57735, 0.0001);
-            w2 = max(w2 - 0.57735, 0.0);
-            w1 *= w1;
-            w2 *= w2;
-            mediump float wInv = 1.0 / (w1 + w2);
-            w1 *= wInv;
-            w2 *= wInv;
-
-            mediump vec4 n1 = texture2D(uNoiseTex, uv1 * 0.055);
-            if (vDetailFade > 0.001 && w2 > 0.001) {
-              mediump vec4 n2 = texture2D(uNoiseTex, uv2 * 0.055);
-              noiseVal = n1 * w1 + n2 * w2;
-              flowerRaw = max(n1.a * step(0.12, w1), n2.a * step(0.12, w2));
-            } else {
-              noiseVal = n1;
-              flowerRaw = n1.a;
-            }
-          }
-
-          // Continuous snow, polar ice, and coastal softness driven by interpolated vertex masks + 1 noise breakup
-          mediump float nBreak = (noiseVal.r - 0.5) * 0.22;
-          mediump float snowMask = smoothstep(0.14, 0.88, vTerrainData.y + nBreak);
-          mediump float polarMask = smoothstep(0.14, 0.88, vTerrainData.w + nBreak * 0.8);
-          mediump float iceBlend = max(snowMask, polarMask);
-          mediump vec3 iceCol = mix(
-            vec3(0.859, 0.918, 0.996),
-            vec3(0.957, 0.969, 0.984),
-            smoothstep(0.25, 0.65, vTerrainData.z + nBreak * 0.4)
-          );
-          diffuseColor.rgb = mix(diffuseColor.rgb, iceCol, iceBlend);
-
-          if (vDetailFade > 0.001) {
-            if (uDiagNoPixelBiome < 0.5 && uDiagNoTexture < 0.5) {
-              mediump float mineralLum = mix(0.84, 1.16, noiseVal.r * 0.55 + noiseVal.g * 0.45);
-              mediump float heightTint = mix(0.95, 1.04, clamp(vHeightFactor * 0.5 + 0.5, 0.0, 1.0));
-              diffuseColor.rgb *= mix(1.0, mineralLum * heightTint, 0.42 * vDetailFade);
-            }
-
-            if (uDiagNoGrass < 0.5 && uDiagNoTexture < 0.5 && uGrassDetail > 0.0 && vGrass > 0.001) {
-              grassNearFade = 1.0 - smoothstep(32.0, 95.0, vCamDist);
-
-              mediump vec3 grassTint = mix(vec3(0.62, 0.78, 0.30), vec3(0.24, 0.62, 0.38), noiseVal.r);
-              mediump float grassTintMean = (grassTint.r + grassTint.g + grassTint.b) * 0.3333;
-              diffuseColor.rgb *= mix(vec3(1.0), grassTint / max(grassTintMean, 0.001), vGrass * 0.75 * vDetailFade);
-
-              diffuseColor.rgb *= 1.0 + (noiseVal.g * 2.0 - 1.0) * 0.12 * vGrass * vDetailFade;
-
-              if (uGrassDetail >= 0.5 && grassNearFade > 0.001) {
-                mediump float windWave = 0.04 * sin(uTime * 1.2 + dot(vPlanetPos, vec3(0.3, 0.2, 0.4)));
-                mediump float gTips = smoothstep(0.50, 0.88, noiseVal.b);
-                mediump float gTufts = smoothstep(0.45, 0.85, noiseVal.g);
-                grassBumpH = uGrassDetail >= 0.8 ? (gTips - gTufts * 0.65) : gTips;
-                mediump float furShade = uGrassDetail >= 0.8 ? (gTips - gTufts) * 0.18 : (gTips - 0.35) * 0.22;
-                diffuseColor.rgb *= (1.0 + windWave * grassNearFade * vGrass) * (1.0 + furShade * grassNearFade * uGrassDetail * vGrass);
-              }
-
-              if (highDetail >= 0.8 && vGrass > 0.6 && vCamDist < 55.0 && flowerRaw > 0.01) {
-                mediump float dotMask = flowerRaw * (1.0 - smoothstep(40.0, 55.0, vCamDist));
-                mediump float colPick = fract(noiseVal.g * 7.31 + noiseVal.r * 3.17);
-                mediump vec3 flowerCol = colPick < 0.333
-                  ? vec3(0.98, 0.98, 0.95)
-                  : colPick < 0.666
-                    ? vec3(0.98, 0.86, 0.25)
-                    : vec3(0.96, 0.52, 0.72);
-                mediump float flowerBlend = dotMask * smoothstep(0.6, 0.78, vGrass) * 0.9;
-                diffuseColor.rgb = mix(diffuseColor.rgb, flowerCol, flowerBlend);
-              }
-            }
-
-            if (uShowContours > 0.5 && uDiagNoContours < 0.5) {
-              highp float r = length(vPlanetPos);
-              mediump float contourCoord = r * 0.18;
-              mediump float fw = max(fwidth(contourCoord), 0.0001);
-              mediump float e = abs(fract(contourCoord - 0.5) - 0.5) / fw;
-              mediump float contourLine = 1.0 - min(e, 1.0);
-              diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.55, 1.0), contourLine * 0.14 * vDetailFade);
-            }
-          }`,
-        )
-        .replace(
-          '#include <normal_fragment_maps>',
-          `#include <normal_fragment_maps>
-          if (uBumpEnabled > 0.5 && uDiagNoGrass < 0.5 && uDiagNoNoise < 0.5 && uDiagNoTexture < 0.5 && highDetail >= 0.9 && vGrass > 0.001 && grassNearFade > 0.001) {
-            mediump float grassBumpAmp = 0.35 * grassNearFade * uGrassDetail * vGrass;
-            if (grassBumpAmp > 0.001) {
-              mediump vec2 grassDH = clamp(vec2(dFdx(grassBumpH), dFdy(grassBumpH)), -0.35, 0.35);
-              normal = grassPerturbNormalArb(-vViewPosition, normal, grassDH * grassBumpAmp, faceDirection);
-            }
-          }`,
-        )
-        .replace(
-          '#include <fog_fragment>',
-          `#include <fog_fragment>
-          mediump float hFogFactor = smoothstep(uHorizonFogParams.x, uHorizonFogParams.y, vCamDist) * uHorizonFogParams.z;
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, uHorizonFogColor, hFogFactor);`,
-        );
+      this.patchTerrainShader(shader, true);
     };
 
     const patchSpan = 2 / PATCH_SUBDIV;
@@ -779,11 +540,8 @@ export class PlanetTerrainManager {
 
     // Distant Orbiting Moon (unit radius geometry scaled to planetRadius * MOON_RADIUS_RATIO)
     this.moonGeo = new THREE.IcosahedronGeometry(1, 2);
-    this.moonMat = new THREE.MeshStandardMaterial({
+    this.moonMat = new THREE.MeshLambertMaterial({
       color: 0x8b92c4,
-      roughness: 0.85,
-      metalness: 0.1,
-      envMapIntensity: 0.14,
       flatShading: true,
     });
     this.moonMesh = new THREE.Mesh(this.moonGeo, this.moonMat);
@@ -888,14 +646,341 @@ export class PlanetTerrainManager {
     this.horizonFogParamsUniform.value.set(fogNear, fogFar, fogStrength);
   }
 
+  public setSkyAtmoLight(
+    r: number,
+    g: number,
+    b: number,
+    strength: number,
+  ): void {
+    this.skyAtmoLightUniform.value.set(r, g, b, strength);
+  }
+
   public setMorphRange(near: number, far: number): void {
     this.morphRangeUniform.value.set(near, far);
+  }
+
+  private getActiveLitTerrainMaterial(): THREE.Material {
+    return this.useStandardTerrain && this.standardTerrainMaterial
+      ? this.standardTerrainMaterial
+      : this.terrainMaterial;
+  }
+
+  private createStandardTerrainMaterial(): THREE.MeshStandardMaterial {
+    const mat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.04,
+      emissive: new THREE.Color(0x050810),
+      emissiveIntensity: 0.04,
+      wireframe: this.params.wireframe,
+      side: THREE.FrontSide,
+      fog: false,
+    });
+    mat.customProgramCacheKey = () => 'planet-terrain-standard-v1';
+    mat.onBeforeCompile = (shader) => {
+      this.patchTerrainShader(shader, false);
+    };
+    return mat;
+  }
+
+  private patchTerrainShader(
+    shader: THREE.WebGLProgramParametersWithUniforms,
+    isLambert: boolean,
+  ): void {
+    shader.uniforms.uShowContours = this.contourUniform;
+    shader.uniforms.uNoiseTex = { value: this.noiseTexture };
+    shader.uniforms.uGrassDetail = this.grassDetailUniform;
+    shader.uniforms.uHighDetailScale = this.highDetailScaleUniform;
+    shader.uniforms.uBumpEnabled = this.bumpEnabledUniform;
+    shader.uniforms.uTime = this.timeUniform;
+    shader.uniforms.uPlanetRadius = this.planetRadiusUniform;
+    shader.uniforms.uInvMaxHeight = this.invMaxHeightUniform;
+    shader.uniforms.uDiagNoGrass = this.diagNoGrassUniform;
+    shader.uniforms.uDiagNoContours = this.diagNoContoursUniform;
+    shader.uniforms.uDiagNoPixelBiome = this.diagNoPixelBiomeUniform;
+    shader.uniforms.uDiagNoNoise = this.diagNoNoiseUniform;
+    shader.uniforms.uDiagNoTexture = this.diagNoTextureUniform;
+    shader.uniforms.uHorizonFogColor = this.horizonFogColorUniform;
+    shader.uniforms.uHorizonFogParams = this.horizonFogParamsUniform;
+    shader.uniforms.uSkyAtmoLight = this.skyAtmoLightUniform;
+    shader.uniforms.uMorphRange = this.morphRangeUniform;
+
+    shader.vertexShader = shader.vertexShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        attribute vec4 aTerrainData;
+        attribute vec4 aMorph;
+        varying highp vec3 vPlanetPos;
+        varying mediump vec3 vPlanetNormal;
+        varying mediump vec3 vPlanetUp;
+        varying mediump vec4 vTerrainData;
+        varying mediump float vHeightFactor;
+        varying mediump float vCamDist;
+        varying mediump float vDetailFade;
+        uniform float uPlanetRadius;
+        uniform float uInvMaxHeight;
+        uniform vec2 uMorphRange;`,
+      )
+      .replace(
+        '#include <beginnormal_vertex>',
+        `#include <beginnormal_vertex>
+        float planetCamDistV = distance(cameraPosition, (modelMatrix * vec4(position, 1.0)).xyz);
+        float morphT = smoothstep(uMorphRange.x, uMorphRange.y, planetCamDistV);
+        objectNormal = normalize(mix(objectNormal, aMorph.yzw, morphT));`,
+      )
+      .replace(
+        '#include <begin_vertex>',
+        `#include <begin_vertex>
+        transformed += normalize(position) * (aMorph.x * morphT);`,
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 planetWp = modelMatrix * vec4(transformed, 1.0);
+        vPlanetPos = planetWp.xyz;
+        vPlanetNormal = normalize(mat3(modelMatrix) * objectNormal);
+        vPlanetUp = normalize(planetWp.xyz);
+        vTerrainData = aTerrainData;
+        vHeightFactor = clamp((length(planetWp.xyz) - uPlanetRadius) * uInvMaxHeight, -1.0, 1.0);
+        vCamDist = distance(cameraPosition, planetWp.xyz);
+        vDetailFade = 1.0 - smoothstep(70.0, 120.0, vCamDist);`,
+      );
+
+    let frag = shader.fragmentShader
+      .replace(
+        '#include <common>',
+        `#include <common>
+        varying highp vec3 vPlanetPos;
+        varying mediump vec3 vPlanetNormal;
+        varying mediump vec3 vPlanetUp;
+        varying mediump vec4 vTerrainData;
+        varying mediump float vHeightFactor;
+        varying mediump float vCamDist;
+        varying mediump float vDetailFade;
+        uniform mediump float uShowContours;
+        uniform mediump float uGrassDetail;
+        uniform mediump float uHighDetailScale;
+        uniform mediump float uBumpEnabled;
+        uniform mediump float uTime;
+        uniform mediump float uDiagNoGrass;
+        uniform mediump float uDiagNoContours;
+        uniform mediump float uDiagNoPixelBiome;
+        uniform mediump float uDiagNoNoise;
+        uniform mediump float uDiagNoTexture;
+        uniform mediump vec3 uHorizonFogColor;
+        uniform mediump vec3 uHorizonFogParams;
+        uniform mediump vec4 uSkyAtmoLight;
+        uniform sampler2D uNoiseTex;
+
+        mediump vec3 grassPerturbNormalArb(vec3 surf_pos, vec3 surf_norm, mediump vec2 dHdxy, float faceDir) {
+          vec3 dPosX = dFdx(surf_pos.xyz);
+          vec3 dPosY = dFdy(surf_pos.xyz);
+          float lenX = length(dPosX);
+          float lenY = length(dPosY);
+          if (lenX < 1e-6 || lenY < 1e-6) return surf_norm;
+          vec3 vSigmaX = dPosX / lenX;
+          vec3 vSigmaY = dPosY / lenY;
+          vec3 vN = surf_norm;
+          vec3 R1 = cross(vSigmaY, vN);
+          vec3 R2 = cross(vN, vSigmaX);
+          float fDet = dot(vSigmaX, R1) * faceDir;
+          float denom = abs(fDet);
+          if (denom < 1e-6) return surf_norm;
+          vec3 vGrad = sign(fDet) * (dHdxy.x * R1 + dHdxy.y * R2);
+          return normalize(denom * surf_norm - vGrad);
+        }`,
+      )
+      .replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        mediump float grassBumpH = 0.0;
+        mediump float grassNearFade = 0.0;
+        mediump float highDetail = uGrassDetail * uHighDetailScale;
+        mediump float vGrass = vTerrainData.x;
+        mediump vec4 noiseVal = vec4(0.5, 0.5, 0.5, 0.0);
+        mediump float flowerRaw = 0.0;
+
+        if (uDiagNoNoise < 0.5 && uDiagNoTexture < 0.5) {
+          mediump vec3 an = abs(vPlanetNormal);
+          highp vec2 uv1;
+          highp vec2 uv2;
+          mediump float w1;
+          mediump float w2;
+          if (an.y >= an.x && an.y >= an.z) {
+            uv1 = vPlanetPos.xz;
+            w1 = an.y;
+            if (an.x >= an.z) {
+              uv2 = vPlanetPos.yz;
+              w2 = an.x;
+            } else {
+              uv2 = vPlanetPos.xy;
+              w2 = an.z;
+            }
+          } else if (an.x >= an.y && an.x >= an.z) {
+            uv1 = vPlanetPos.yz;
+            w1 = an.x;
+            if (an.y >= an.z) {
+              uv2 = vPlanetPos.xz;
+              w2 = an.y;
+            } else {
+              uv2 = vPlanetPos.xy;
+              w2 = an.z;
+            }
+          } else {
+            uv1 = vPlanetPos.xy;
+            w1 = an.z;
+            if (an.y >= an.x) {
+              uv2 = vPlanetPos.xz;
+              w2 = an.y;
+            } else {
+              uv2 = vPlanetPos.yz;
+              w2 = an.x;
+            }
+          }
+          w1 = max(w1 - 0.57735, 0.0001);
+          w2 = max(w2 - 0.57735, 0.0);
+          w1 *= w1;
+          w2 *= w2;
+          mediump float wInv = 1.0 / (w1 + w2);
+          w1 *= wInv;
+          w2 *= wInv;
+
+          mediump vec4 n1 = texture2D(uNoiseTex, uv1 * 0.055);
+          if (vDetailFade > 0.001 && w2 > 0.001) {
+            mediump vec4 n2 = texture2D(uNoiseTex, uv2 * 0.055);
+            noiseVal = n1 * w1 + n2 * w2;
+            flowerRaw = max(n1.a * step(0.12, w1), n2.a * step(0.12, w2));
+          } else {
+            noiseVal = n1;
+            flowerRaw = n1.a;
+          }
+        }
+
+        // Continuous snow, polar ice, and coastal softness driven by interpolated vertex masks + 1 noise breakup
+        mediump float nBreak = (noiseVal.r - 0.5) * 0.22;
+        mediump float snowMask = smoothstep(0.14, 0.88, vTerrainData.y + nBreak);
+        mediump float polarMask = smoothstep(0.14, 0.88, vTerrainData.w + nBreak * 0.8);
+        mediump float iceBlend = max(snowMask, polarMask);
+        mediump vec3 iceCol = mix(
+          vec3(0.859, 0.918, 0.996),
+          vec3(0.957, 0.969, 0.984),
+          smoothstep(0.25, 0.65, vTerrainData.z + nBreak * 0.4)
+        );
+        diffuseColor.rgb = mix(diffuseColor.rgb, iceCol, iceBlend);
+
+        if (vDetailFade > 0.001) {
+          if (uDiagNoPixelBiome < 0.5 && uDiagNoTexture < 0.5) {
+            mediump float mineralLum = mix(0.84, 1.16, noiseVal.r * 0.55 + noiseVal.g * 0.45);
+            mediump float heightTint = mix(0.95, 1.04, clamp(vHeightFactor * 0.5 + 0.5, 0.0, 1.0));
+            diffuseColor.rgb *= mix(1.0, mineralLum * heightTint, 0.42 * vDetailFade);
+          }
+
+          if (uDiagNoGrass < 0.5 && uDiagNoTexture < 0.5 && uGrassDetail > 0.0 && vGrass > 0.001) {
+            grassNearFade = 1.0 - smoothstep(32.0, 95.0, vCamDist);
+
+            mediump vec3 grassTint = mix(vec3(0.62, 0.78, 0.30), vec3(0.24, 0.62, 0.38), noiseVal.r);
+            mediump float grassTintMean = (grassTint.r + grassTint.g + grassTint.b) * 0.3333;
+            diffuseColor.rgb *= mix(vec3(1.0), grassTint / max(grassTintMean, 0.001), vGrass * 0.75 * vDetailFade);
+
+            diffuseColor.rgb *= 1.0 + (noiseVal.g * 2.0 - 1.0) * 0.12 * vGrass * vDetailFade;
+
+            if (uGrassDetail >= 0.5 && grassNearFade > 0.001) {
+              highp float windPhase = uTime * 1.2 + dot(vPlanetPos, vec3(0.3, 0.2, 0.4));
+              mediump float windWave = 0.04 * sin(windPhase);
+              mediump float gTips = smoothstep(0.50, 0.88, noiseVal.b);
+              mediump float gTufts = smoothstep(0.45, 0.85, noiseVal.g);
+              grassBumpH = uGrassDetail >= 0.8 ? (gTips - gTufts * 0.65) : gTips;
+              mediump float furShade = uGrassDetail >= 0.8 ? (gTips - gTufts) * 0.18 : (gTips - 0.35) * 0.22;
+              diffuseColor.rgb *= (1.0 + windWave * grassNearFade * vGrass) * (1.0 + furShade * grassNearFade * uGrassDetail * vGrass);
+            }
+
+            if (highDetail >= 0.8 && vGrass > 0.6 && vCamDist < 55.0 && flowerRaw > 0.01) {
+              mediump float dotMask = flowerRaw * (1.0 - smoothstep(40.0, 55.0, vCamDist));
+              mediump float colPick = fract(noiseVal.g * 7.31 + noiseVal.r * 3.17);
+              mediump vec3 flowerCol = colPick < 0.333
+                ? vec3(0.98, 0.98, 0.95)
+                : colPick < 0.666
+                  ? vec3(0.98, 0.86, 0.25)
+                  : vec3(0.96, 0.52, 0.72);
+              mediump float flowerBlend = dotMask * smoothstep(0.6, 0.78, vGrass) * 0.9;
+              diffuseColor.rgb = mix(diffuseColor.rgb, flowerCol, flowerBlend);
+            }
+          }
+
+          if (uShowContours > 0.5 && uDiagNoContours < 0.5) {
+            highp float r = length(vPlanetPos);
+            mediump float contourCoord = r * 0.18;
+            mediump float fw = max(fwidth(contourCoord), 0.0001);
+            mediump float e = abs(fract(contourCoord - 0.5) - 0.5) / fw;
+            mediump float contourLine = 1.0 - min(e, 1.0);
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.8, 0.55, 1.0), contourLine * 0.14 * vDetailFade);
+          }
+        }`,
+      )
+      .replace(
+        '#include <normal_fragment_maps>',
+        `#include <normal_fragment_maps>
+        if (uBumpEnabled > 0.5 && uDiagNoGrass < 0.5 && uDiagNoNoise < 0.5 && uDiagNoTexture < 0.5 && highDetail >= 0.9 && vGrass > 0.001 && grassNearFade > 0.001) {
+          mediump float grassBumpAmp = 0.35 * grassNearFade * uGrassDetail * vGrass;
+          if (grassBumpAmp > 0.001) {
+            mediump vec2 grassDH = clamp(vec2(dFdx(grassBumpH), dFdy(grassBumpH)), -0.35, 0.35);
+            normal = grassPerturbNormalArb(-vViewPosition, normal, grassDH * grassBumpAmp, faceDirection);
+          }
+        }`,
+      );
+
+    if (isLambert) {
+      frag = frag.replace(
+        '#include <lights_fragment_maps>',
+        `#if defined( RE_IndirectDiffuse )
+          mediump float skyFacing = 0.55 + 0.45 * max(0.0, dot(normalize(vPlanetNormal), normalize(vPlanetUp)));
+          if (uSkyAtmoLight.w > 0.001) {
+            irradiance += uSkyAtmoLight.rgb * (skyFacing * uSkyAtmoLight.w * 1.45);
+          }
+          irradiance = max(irradiance, vec3(0.88, 0.96, 1.10) * skyFacing);
+        #endif`,
+      );
+    }
+
+    frag = frag.replace(
+      '#include <fog_fragment>',
+      `#include <fog_fragment>
+      if (uHorizonFogParams.z > 0.001) {
+        mediump float hFogFactor = smoothstep(uHorizonFogParams.x, uHorizonFogParams.y, vCamDist) * uHorizonFogParams.z;
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, uHorizonFogColor, hFogFactor);
+      }`,
+    );
+
+    shader.fragmentShader = frag;
+
+    if (isLambert && !this.loggedLambertFragShader) {
+      this.loggedLambertFragShader = true;
+      console.log('[PlanetTerrainManager] Lambert fragmentShader:\n' + shader.fragmentShader);
+    }
+  }
+
+  public setUseStandardTerrain(enabled: boolean): void {
+    if (this.useStandardTerrain === enabled) return;
+    this.useStandardTerrain = enabled;
+    if (enabled && !this.standardTerrainMaterial) {
+      this.standardTerrainMaterial = this.createStandardTerrainMaterial();
+    }
+    if (!this.terrainNoLighting) {
+      const mat = this.getActiveLitTerrainMaterial();
+      for (let i = 0; i < this.patches.length; i++) {
+        this.patches[i].mesh.material = mat;
+      }
+    }
+    this.syncOrbitalMaterial();
   }
 
   public setTerrainNoLighting(disabled: boolean): void {
     if (this.terrainNoLighting === disabled) return;
     this.terrainNoLighting = disabled;
-    const mat = disabled ? this.unlitTerrainMaterial : this.terrainMaterial;
+    const mat = disabled
+      ? this.unlitTerrainMaterial
+      : this.getActiveLitTerrainMaterial();
     for (let i = 0; i < this.patches.length; i++) {
       this.patches[i].mesh.material = mat;
     }
@@ -909,7 +994,7 @@ export class PlanetTerrainManager {
     } else if (this.terrainFewerPatches) {
       this.orbitalMesh.material = this.terrainNoLighting
         ? this.unlitTerrainMaterial
-        : this.terrainMaterial;
+        : this.getActiveLitTerrainMaterial();
       this.orbitalMesh.receiveShadow =
         !this.noReceiveShadow && !this.terrainNoLighting;
     }
@@ -1429,6 +1514,9 @@ export class PlanetTerrainManager {
       next.planetRadius !== this.params.planetRadius;
 
     this.terrainMaterial.wireframe = next.wireframe;
+    if (this.standardTerrainMaterial) {
+      this.standardTerrainMaterial.wireframe = next.wireframe;
+    }
     this.unlitTerrainMaterial.wireframe = next.wireframe;
     this.orbitalMaterial.wireframe = next.wireframe;
     this.contourUniform.value = next.showContours ? 1.0 : 0.0;
@@ -1867,6 +1955,7 @@ export class PlanetTerrainManager {
     this.orbitalMaterial.dispose();
     this.noiseTexture.dispose();
     this.terrainMaterial.dispose();
+    this.standardTerrainMaterial?.dispose();
     this.unlitTerrainMaterial.dispose();
     this.atmosphereGeo.dispose();
     this.atmosphereMat.dispose();

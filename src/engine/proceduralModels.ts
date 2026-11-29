@@ -7,6 +7,14 @@ export interface ShipColliderBox {
   min: THREE.Vector3;
   max: THREE.Vector3;
   requiresGear?: boolean;
+  /** Optional Y-rotated OBB support (keeps min/max when hasYaw is falsy). */
+  hasYaw?: boolean;
+  cx?: number;
+  cz?: number;
+  hx?: number;
+  hz?: number;
+  cosYaw?: number;
+  sinYaw?: number;
 }
 
 export interface ShipModelHandle {

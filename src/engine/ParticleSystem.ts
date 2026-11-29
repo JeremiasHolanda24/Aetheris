@@ -11,7 +11,15 @@ const _particleStartCol = new THREE.Color();
 const _particleEndCol = new THREE.Color();
 const _dummyObj = new THREE.Object3D();
 
-const MAX_EXHAUST = 48;
+const _smokeNorm = new THREE.Vector3();
+const _smokeTangA = new THREE.Vector3();
+const _smokeTangB = new THREE.Vector3();
+
+const MAX_SHIP_EXHAUST = 48;
+const MAX_SMOKE_PER_WRECK = 8;
+const MAX_SMOKE_WRECKS = 4;
+const MAX_WRECK_SMOKE = MAX_SMOKE_PER_WRECK * MAX_SMOKE_WRECKS;
+const MAX_EXHAUST = MAX_SHIP_EXHAUST + MAX_WRECK_SMOKE;
 const MAX_STREAKS = 42;
 
 interface ExhaustParticle {
@@ -21,6 +29,8 @@ interface ExhaustParticle {
   maxAge: number;
   baseScale: number;
   boosting: boolean;
+  isSmoke: boolean;
+  smokeSourceId: number;
   active: boolean;
 }
 
@@ -31,6 +41,13 @@ interface StreakParticle {
   maxAge: number;
   reentry: boolean;
   active: boolean;
+}
+
+export interface WreckSmokeSources {
+  count: number;
+  coords: Float32Array;
+  normals: Float32Array;
+  ids: Int32Array;
 }
 
 export interface ParticleStepParams {
@@ -46,11 +63,13 @@ export interface ParticleStepParams {
   reentryIntensity: number;
   particleRatio: number;
   disableReentryParticles?: boolean;
+  wreckSmoke?: WreckSmokeSources;
 }
 
 /**
- * InstancedMesh pooled particle system for thruster exhaust plumes
- * and atmospheric slipstream / re-entry thermal ember streaks.
+ * InstancedMesh pooled particle system for thruster exhaust plumes,
+ * nearby wreck smoke puffs (sharing the same InstancedMesh), and
+ * atmospheric slipstream / re-entry thermal ember streaks.
  */
 export class ParticleSystem {
   public readonly root = new THREE.Group();
@@ -62,6 +81,7 @@ export class ParticleSystem {
   private readonly exhaustParticles: ExhaustParticle[] = [];
   private exhaustSpawnAccum = 0;
   private exhaustAlternator = 0;
+  private smokeSpawnAccum = 0;
 
   private readonly streakGeo: THREE.BoxGeometry;
   private readonly streakMat: THREE.MeshBasicMaterial;
@@ -105,6 +125,8 @@ export class ParticleSystem {
         maxAge: 0.35,
         baseScale: 1,
         boosting: false,
+        isSmoke: i >= MAX_SHIP_EXHAUST,
+        smokeSourceId: -1,
         active: false,
       });
     }
@@ -183,6 +205,7 @@ export class ParticleSystem {
       reentryIntensity,
       particleRatio,
       disableReentryParticles,
+      wreckSmoke,
     } = params;
 
     const isReentryActive = reentryIntensity > 0.14;
@@ -196,7 +219,7 @@ export class ParticleSystem {
 
     const rawExhaustCap = Math.max(
       1,
-      Math.floor(MAX_EXHAUST * particleRatio),
+      Math.floor(MAX_SHIP_EXHAUST * particleRatio),
     );
     const maxExhaustActive = isReentryActive
       ? Math.min(rawExhaustCap, 24)
@@ -213,7 +236,7 @@ export class ParticleSystem {
       this.exhaustSpawnAccum -= 1;
       let slot: ExhaustParticle | null = null;
       let curActive = 0;
-      for (let i = 0; i < MAX_EXHAUST; i++) {
+      for (let i = 0; i < MAX_SHIP_EXHAUST; i++) {
         if (this.exhaustParticles[i].active) {
           curActive++;
         } else if (!slot && i < maxExhaustActive) {
@@ -243,6 +266,7 @@ export class ParticleSystem {
         .add(shipPos);
 
       slot.active = true;
+      slot.isSmoke = false;
       slot.age = 0;
       slot.maxAge = isBoosting ? 0.42 : 0.32;
       slot.baseScale = isBoosting ? 1.35 : 0.75 + thrustPower * 0.35;
@@ -257,7 +281,72 @@ export class ParticleSystem {
       slot.vel.z += (Math.random() - 0.5) * 2.2;
     }
 
+    // 1b. Nearby Wreck Smoke Puffs (reusing reserved slots in exhaustMesh, max 8 per wreck)
+    if (wreckSmoke && wreckSmoke.count > 0 && particleRatio > 0.05) {
+      this.smokeSpawnAccum += dt * 5.0 * wreckSmoke.count;
+      while (this.smokeSpawnAccum >= 1) {
+        this.smokeSpawnAccum -= 1;
+        let spawned = false;
+        for (let w = 0; w < wreckSmoke.count; w++) {
+          const wId = wreckSmoke.ids[w];
+          let activeForWreck = 0;
+          let freeSlot: ExhaustParticle | null = null;
+          for (let i = MAX_SHIP_EXHAUST; i < MAX_EXHAUST; i++) {
+            const sp = this.exhaustParticles[i];
+            if (sp.active) {
+              if (sp.smokeSourceId === wId) activeForWreck++;
+            } else if (!freeSlot) {
+              freeSlot = sp;
+            }
+          }
+          if (activeForWreck < MAX_SMOKE_PER_WRECK && freeSlot) {
+            const off = w * 3;
+            _smokeNorm.set(
+              wreckSmoke.normals[off],
+              wreckSmoke.normals[off + 1],
+              wreckSmoke.normals[off + 2],
+            );
+            if (Math.abs(_smokeNorm.y) < 0.9) {
+              _smokeTangA.set(0, 1, 0);
+            } else {
+              _smokeTangA.set(1, 0, 0);
+            }
+            _smokeTangA.crossVectors(_smokeTangA, _smokeNorm).normalize();
+            _smokeTangB.crossVectors(_smokeNorm, _smokeTangA).normalize();
+
+            freeSlot.active = true;
+            freeSlot.isSmoke = true;
+            freeSlot.smokeSourceId = wId;
+            freeSlot.age = 0;
+            freeSlot.maxAge = 1.6 + Math.random() * 0.5;
+            freeSlot.baseScale = 1.65 + Math.random() * 0.75;
+            freeSlot.boosting = false;
+            freeSlot.pos
+              .set(
+                wreckSmoke.coords[off],
+                wreckSmoke.coords[off + 1],
+                wreckSmoke.coords[off + 2],
+              )
+              .addScaledVector(_smokeNorm, 0.75)
+              .addScaledVector(_smokeTangA, (Math.random() - 0.5) * 0.6)
+              .addScaledVector(_smokeTangB, (Math.random() - 0.5) * 0.6);
+            freeSlot.vel
+              .copy(_smokeNorm)
+              .multiplyScalar(2.4 + Math.random() * 1.1)
+              .addScaledVector(_smokeTangA, (Math.random() - 0.5) * 0.9)
+              .addScaledVector(_smokeTangB, (Math.random() - 0.5) * 0.9);
+            spawned = true;
+            break;
+          }
+        }
+        if (!spawned) break;
+      }
+    } else {
+      this.smokeSpawnAccum = 0;
+    }
+
     let activeExhaust = 0;
+    let activeShipExhaust = 0;
     for (let i = 0; i < MAX_EXHAUST; i++) {
       const p = this.exhaustParticles[i];
       if (!p.active) {
@@ -269,7 +358,10 @@ export class ParticleSystem {
 
       p.age += dt;
       const t = p.age / p.maxAge;
-      if (t >= 1 || (isReentryActive && activeExhaust >= maxExhaustActive)) {
+      if (
+        t >= 1 ||
+        (!p.isSmoke && isReentryActive && activeShipExhaust >= maxExhaustActive)
+      ) {
         p.active = false;
         _dummyObj.scale.set(0, 0, 0);
         _dummyObj.updateMatrix();
@@ -278,15 +370,21 @@ export class ParticleSystem {
       }
 
       activeExhaust++;
+      if (!p.isSmoke) activeShipExhaust++;
       p.pos.addScaledVector(p.vel, dt);
-      const scale = p.baseScale * (1 - t * 0.92);
+      const scale = p.isSmoke
+        ? p.baseScale * (0.75 + t * 1.1) * (1 - t * 0.45)
+        : p.baseScale * (1 - t * 0.92);
       _dummyObj.position.copy(p.pos);
       _dummyObj.rotation.set(0, 0, 0);
       _dummyObj.scale.setScalar(scale);
       _dummyObj.updateMatrix();
       this.exhaustMesh.setMatrixAt(i, _dummyObj.matrix);
 
-      if (p.boosting) {
+      if (p.isSmoke) {
+        _particleStartCol.setHex(0x64748b);
+        _particleEndCol.setHex(0x05070c);
+      } else if (p.boosting) {
         _particleStartCol.setHex(0xfef08a);
         _particleEndCol.setHex(0xea580c);
       } else {

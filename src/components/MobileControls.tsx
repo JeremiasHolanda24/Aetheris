@@ -12,6 +12,7 @@ import {
   RotateCw,
   Settings,
   Smartphone,
+  Store,
   Wind,
   X,
 } from 'lucide-react';
@@ -20,6 +21,7 @@ import {
   CharacterCameraMode,
   LandingState,
   PlayerMode,
+  StationKioskId,
 } from '../types/simulation';
 
 interface MobileControlsProps {
@@ -33,6 +35,9 @@ interface MobileControlsProps {
   canLand: boolean;
   collectAvailable?: boolean;
   collectLabel?: string;
+  nearStationInteract?: boolean;
+  stationInteractKiosk?: StationKioskId;
+  stationInteractLabel?: string;
   showSettingsFallback?: boolean;
   isPortraitMobile: boolean;
   portraitDismissed: boolean;
@@ -43,6 +48,7 @@ interface MobileControlsProps {
   onToggleCharacterCamera: () => void;
   onToggleJetpack: () => void;
   onToggleDampeners: () => void;
+  onInteractStation?: () => void;
   onOpenDock?: () => void;
   onVirtualInputChange: (inputs: VirtualInputs) => void;
 }
@@ -59,6 +65,9 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     canLand,
     collectAvailable = false,
     collectLabel = '',
+    nearStationInteract = false,
+    stationInteractKiosk = 'merchant',
+    stationInteractLabel = '',
     showSettingsFallback = false,
     isPortraitMobile,
     portraitDismissed,
@@ -69,6 +78,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     onToggleCharacterCamera,
     onToggleJetpack,
     onToggleDampeners,
+    onInteractStation,
     onOpenDock,
     onVirtualInputChange,
   }) => {
@@ -346,6 +356,33 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
               {playerMode === 'character' ? (
                 <>
                   <div className="flex flex-col items-center gap-2">
+                    {nearStationInteract && onInteractStation && (
+                      <button
+                        type="button"
+                        onPointerDown={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          onInteractStation();
+                        }}
+                        style={{ touchAction: 'none' }}
+                        className="min-w-[88px] h-11 px-3 rounded-xl border-2 flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer bg-violet-500 text-white border-violet-200 font-bold shadow-[0_0_16px_rgba(139,92,246,0.45)]"
+                        aria-label={`Usar ${stationInteractLabel || 'terminal da estação'}`}
+                      >
+                        <Store className="w-3.5 h-3.5" />
+                        <span className="text-[10px] font-bold tracking-wide leading-none">
+                          {stationInteractKiosk === 'lounge'
+                            ? 'CONVERSAR'
+                            : stationInteractKiosk === 'workshop'
+                              ? 'OFICINA'
+                              : stationInteractKiosk === 'dispatch'
+                                ? 'DESPACHO'
+                                : stationInteractKiosk === 'service'
+                                  ? 'SERVIÇOS'
+                                  : 'USAR'}
+                        </span>
+                      </button>
+                    )}
+
                     {collectAvailable && (
                       <button
                         type="button"
