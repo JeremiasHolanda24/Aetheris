@@ -61,7 +61,6 @@ export interface DiagnosticFlags {
   noReentryGlow: boolean;
   noReentryParticles: boolean;
   noPois: boolean;
-  noPoiHudMarkers: boolean;
   noPoiEffects: boolean;
   noFuelHullBars: boolean;
   noAutosave: boolean;
@@ -90,7 +89,6 @@ export const DEFAULT_DIAGNOSTICS: DiagnosticFlags = {
   noReentryGlow: false,
   noReentryParticles: false,
   noPois: false,
-  noPoiHudMarkers: false,
   noPoiEffects: false,
   noFuelHullBars: false,
   noAutosave: false,
@@ -270,6 +268,7 @@ export interface HudToastMessage {
   id: number;
   text: string;
   tone: 'info' | 'warn' | 'danger' | 'success';
+  icon?: 'sonar';
 }
 
 export interface HorizonHudState {
@@ -297,6 +296,7 @@ export interface StationInteractPrompt {
 
 export interface StationIndicatorState extends OffScreenIndicatorState {
   sonarFlash: number;
+  alpha: number;
 }
 
 export interface SonarHudState {

@@ -259,12 +259,6 @@ const BENCHMARK_STEPS: BenchmarkStepDef[] = [
     flags: { ...DEFAULT_DIAGNOSTICS, noPois: true },
   },
   {
-    key: 'noPoiHudMarkers',
-    label: 'Sem marcadores de POI no HUD',
-    bannerLabel: 'Sem marcadores POI',
-    flags: { ...DEFAULT_DIAGNOSTICS, noPoiHudMarkers: true },
-  },
-  {
     key: 'noPoiEffects',
     label: 'Sem fumaça/efeitos de POI',
     bannerLabel: 'Sem fumaça POI',
@@ -403,7 +397,6 @@ export interface FlightEngineCallbacks {
   onOpenStoreRequested?: (
     initialTab: 'sell' | 'upgrades' | 'dispatch' | 'services',
   ) => void;
-  onPoiMarkersFrame?: (markers: readonly PoiHudMarkerState[]) => void;
   onSonarMarkersFrame?: (
     markers: readonly PoiHudMarkerState[],
     alpha: number,
@@ -413,6 +406,8 @@ export interface FlightEngineCallbacks {
   onHudToast?: (toast: {
     text: string;
     tone: 'info' | 'warn' | 'danger' | 'success';
+    durationMs?: number;
+    icon?: 'sonar';
   }) => void;
   onHorizonFrame?: (horizon: HorizonHudState) => void;
   onReentryFrame?: (intensity: number, hideGlow: boolean) => void;
@@ -507,6 +502,7 @@ export class FlightEngine {
   private loungeTipIdx = 0;
   private shipIndicatorVisible = false;
   private shipIndicatorHadActive = false;
+  private stationIndicatorHadActive = false;
   private missionMarkerHadActive = false;
   private prevCollectHeld = false;
 
@@ -528,8 +524,6 @@ export class FlightEngine {
   private collectTimer = 0;
   private collectCompletedHold = false;
   private collectFullNotifiedThisPress = false;
-  private poiHudTimer = 1.0;
-  private poiHudHadActive = false;
   private lastEmittedFuelPct = -1;
   private lastEmittedHullPct = -1;
   private lastEmittedReserve = false;
@@ -552,6 +546,7 @@ export class FlightEngine {
     distance: 0,
     color: '#c084fc',
     sonarFlash: 0,
+    alpha: 0,
   };
   private readonly sonarHudState: SonarHudState = {
     waveProgress: -1,
@@ -612,11 +607,6 @@ export class FlightEngine {
     label: '',
     distance: Infinity,
   };
-  private readonly poiHudMarkers: PoiHudMarkerState[] = [
-    { active: false, onScreen: false, x: 0, y: 0, angleDeg: 0, distance: 0, color: '#22d3ee', type: 'crystal', label: '' },
-    { active: false, onScreen: false, x: 0, y: 0, angleDeg: 0, distance: 0, color: '#fb923c', type: 'wreck', label: '' },
-    { active: false, onScreen: false, x: 0, y: 0, angleDeg: 0, distance: 0, color: '#c084fc', type: 'ruin', label: '' },
-  ];
   private readonly collectHudState: CollectHudState = {
     available: false,
     collecting: false,
@@ -1330,18 +1320,6 @@ export class FlightEngine {
       }
       this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
       this.sonarMarkersHadActive = false;
-    }
-    if (flags.noPoiHudMarkers && !prev.noPoiHudMarkers) {
-      for (let i = 0; i < 3; i++) {
-        this.poiHudMarkers[i].active = false;
-      }
-      this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
-      this.poiHudHadActive = false;
-    } else if (
-      (!flags.noPoiHudMarkers && prev.noPoiHudMarkers) ||
-      (!flags.noPois && prev.noPois)
-    ) {
-      this.poiHudTimer = 1.0;
     }
 
     this.lastOtherAudit = -10;
@@ -2192,6 +2170,27 @@ export class FlightEngine {
     this.sonarRevealRemaining = SONAR_REVEAL_SEC;
     this.sonarWaveElapsed = 0;
     this.poiManager.syncMoonPoiTransformsForSonar(this.planetManager);
+
+    const focusPos =
+      this.playerMode === 'character'
+        ? this.character.root.position
+        : this.physics.shipRoot.position;
+    const sonarRange = getSonarRange(this.playerState.upgrades);
+    if (
+      this.diagnostics.noPois ||
+      !this.poiManager.hasSonarCandidateInRange(
+        focusPos,
+        sonarRange,
+        this.timer.getElapsed(),
+      )
+    ) {
+      this.callbacks.onHudToast?.({
+        text: 'Nada por perto',
+        tone: 'info',
+        durationMs: 2000,
+        icon: 'sonar',
+      });
+    }
   }
 
   public landOnSurface(): void {
@@ -2325,7 +2324,6 @@ export class FlightEngine {
       text: `Teleportado próximo a ${hit.label}`,
       tone: 'info',
     });
-    this.poiHudTimer = 1.0;
     this.lastTelemetryEmit = -1;
   }
 
@@ -2664,7 +2662,9 @@ export class FlightEngine {
     this.reserveToastShown = false;
     this.collectTimer = 0;
     this.collectTargetKind = 'none';
-    this.poiHudTimer = 1.0;
+    this.sonarCooldownRemaining = 0;
+    this.sonarRevealRemaining = 0;
+    this.sonarWaveElapsed = -1;
     this.landOnSurface();
     this.lastLandingDir.copy(this.physics.landing.landedDir);
     this.lastLandingBody = this.physics.landing.landedBody;
@@ -2992,7 +2992,6 @@ export class FlightEngine {
                 tone: 'warn',
               });
             }
-            this.poiHudTimer = 1.0;
             this.lastTelemetryEmit = -1;
           }
         }
@@ -4000,16 +3999,13 @@ export class FlightEngine {
         }
       }
 
-      // Station indicator (always visible at any distance, hidden inside gravity zone)
-      const stationState = this.stationManager.getStationState();
-      if (
+      // Station indicator (sonar-only at any distance, hidden inside gravity zone)
+      const inStationGravity =
         (this.playerMode === 'character' &&
           this.character.activeBody === 'station') ||
-        this.stationManager.isInsideGravityZone(focusPos)
-      ) {
-        this.stationIndicator.active = false;
-        this.stationIndicator.sonarFlash = 0;
-      } else {
+        this.stationManager.isInsideGravityZone(focusPos);
+      if (this.sonarRevealRemaining > 0 && !inStationGravity) {
+        const stationState = this.stationManager.getStationState();
         computeOffScreenIndicatorInto(
           this.cameraRig.camera,
           stationState.center,
@@ -4020,8 +4016,16 @@ export class FlightEngine {
           '#c084fc',
         );
         this.stationIndicator.sonarFlash = sonarStationFlash;
+        this.stationIndicator.alpha = sonarRevealAlpha;
+        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+        this.stationIndicatorHadActive = true;
+      } else if (this.stationIndicatorHadActive) {
+        this.stationIndicator.active = false;
+        this.stationIndicator.sonarFlash = 0;
+        this.stationIndicator.alpha = 0;
+        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+        this.stationIndicatorHadActive = false;
       }
-      this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
     } else {
       this.shipIndicatorVisible = false;
       if (this.shipIndicatorHadActive) {
@@ -4029,9 +4033,13 @@ export class FlightEngine {
         this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
         this.shipIndicatorHadActive = false;
       }
-      this.stationIndicator.active = false;
-      this.stationIndicator.sonarFlash = 0;
-      this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+      if (this.stationIndicatorHadActive) {
+        this.stationIndicator.active = false;
+        this.stationIndicator.sonarFlash = 0;
+        this.stationIndicator.alpha = 0;
+        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+        this.stationIndicatorHadActive = false;
+      }
     }
 
     let tPoiHud = 0;
@@ -4039,44 +4047,6 @@ export class FlightEngine {
 
     if (!this.descentBenchmarkActive) {
       const tPoiHudStart = performance.now();
-      if (!this.diagnostics.noPoiHudMarkers && !this.diagnostics.noPois) {
-        this.poiHudTimer += dt;
-        if (this.poiHudTimer >= 0.1) {
-          this.poiHudTimer = 0;
-          const candidates = this.poiManager.fillHudCandidates(focusPos, 400, elapsed);
-          let anyActive = false;
-          for (let i = 0; i < 3; i++) {
-            const cand = candidates[i];
-            const marker = this.poiHudMarkers[i];
-            if (cand.id >= 0) {
-              computeOffScreenIndicatorInto(
-                this.cameraRig.camera,
-                cand.worldPos,
-                this.lastViewportW,
-                this.lastViewportH,
-                this.config.backdrop.indicatorMargin,
-                marker,
-                POI_COLORS[cand.type],
-              );
-              marker.type = cand.type;
-              marker.label = POI_LABELS[cand.type];
-              anyActive = true;
-            } else {
-              marker.active = false;
-            }
-          }
-          if (anyActive || this.poiHudHadActive) {
-            this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
-            this.poiHudHadActive = anyActive;
-          }
-        }
-      } else if (this.poiHudHadActive) {
-        for (let i = 0; i < 3; i++) {
-          this.poiHudMarkers[i].active = false;
-        }
-        this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
-        this.poiHudHadActive = false;
-      }
       if (!this.diagnostics.noPois && this.sonarRevealRemaining > 0) {
         const sonarRange = getSonarRange(this.playerState.upgrades);
         const sonarCands = this.poiManager.fillSonarCandidates(
@@ -4184,12 +4154,12 @@ export class FlightEngine {
         this.missionMarkerHadActive = false;
       }
     } else {
-      if (this.poiHudHadActive) {
-        for (let i = 0; i < 3; i++) {
-          this.poiHudMarkers[i].active = false;
+      if (this.sonarMarkersHadActive) {
+        for (let i = 0; i < this.sonarMarkers.length; i++) {
+          this.sonarMarkers[i].active = false;
         }
-        this.callbacks.onPoiMarkersFrame?.(this.poiHudMarkers);
-        this.poiHudHadActive = false;
+        this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+        this.sonarMarkersHadActive = false;
       }
       if (this.missionMarkerHadActive) {
         this.missionMarker.active = false;

@@ -279,11 +279,6 @@ function buildDepletedGeometry(): THREE.BufferGeometry {
 export class PoiManager {
   private readonly scene: THREE.Scene;
   private readonly pois: PoiRecord[] = [];
-  private readonly hudCandidates: PoiHudCandidate[] = [
-    { id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() },
-    { id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() },
-    { id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() },
-  ];
   private readonly sonarCandidates: PoiHudCandidate[] = Array.from(
     { length: SONAR_MAX_MARKERS },
     () => ({ id: -1, type: 'crystal', distance: 0, worldPos: new THREE.Vector3() }),
@@ -1111,62 +1106,27 @@ export class PoiManager {
     return { crystal: 0, scrap: amount, relic: 1 };
   }
 
-  public fillHudCandidates(
+  public syncMoonPoiTransformsForSonar(planetManager: PlanetTerrainManager): void {
+    this.syncMoonPoiTransforms(planetManager);
+  }
+
+  public hasSonarCandidateInRange(
     pos: THREE.Vector3,
     maxDist: number,
     gameElapsed: number,
-  ): readonly PoiHudCandidate[] {
-    this.collectSpatialCandidates(pos, maxDist);
+  ): boolean {
     const maxDistSq = maxDist * maxDist;
-    for (let i = 0; i < 3; i++) {
-      this.hudCandidates[i].id = -1;
-      this.hudCandidates[i].distance = Infinity;
-    }
-
-    for (let idx = 0; idx < this.queryCandidates.length; idx++) {
-      const p = this.pois[this.queryCandidates[idx]];
+    for (let i = 0; i < this.pois.length; i++) {
+      const p = this.pois[i];
       if (p.depletedUntil > gameElapsed) continue;
       const dx = p.wx - pos.x;
       const dy = p.wy - pos.y;
       const dz = p.wz - pos.z;
-      const d2 = dx * dx + dy * dy + dz * dz;
-      if (d2 > maxDistSq) continue;
-
-      const d = Math.sqrt(d2);
-      if (d < this.hudCandidates[0].distance) {
-        this.copySlot(1, 2);
-        this.copySlot(0, 1);
-        this.setSlot(0, p, d);
-      } else if (d < this.hudCandidates[1].distance) {
-        this.copySlot(1, 2);
-        this.setSlot(1, p, d);
-      } else if (d < this.hudCandidates[2].distance) {
-        this.setSlot(2, p, d);
+      if (dx * dx + dy * dy + dz * dz <= maxDistSq) {
+        return true;
       }
     }
-
-    return this.hudCandidates;
-  }
-
-  private copySlot(fromIdx: number, toIdx: number): void {
-    const src = this.hudCandidates[fromIdx];
-    const dst = this.hudCandidates[toIdx];
-    dst.id = src.id;
-    dst.type = src.type;
-    dst.distance = src.distance;
-    dst.worldPos.copy(src.worldPos);
-  }
-
-  private setSlot(idx: number, p: PoiRecord, dist: number): void {
-    const slot = this.hudCandidates[idx];
-    slot.id = p.id;
-    slot.type = p.type;
-    slot.distance = dist;
-    slot.worldPos.set(p.wx, p.wy + 1.6, p.wz);
-  }
-
-  public syncMoonPoiTransformsForSonar(planetManager: PlanetTerrainManager): void {
-    this.syncMoonPoiTransforms(planetManager);
+    return false;
   }
 
   public fillSonarCandidates(

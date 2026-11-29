@@ -1283,7 +1283,6 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                         { key: 'noReentryGlow', label: 'Brilho de reentrada desligado' },
                         { key: 'noReentryParticles', label: 'Sem partículas de reentrada' },
                         { key: 'noPois', label: 'Sem POIs' },
-                        { key: 'noPoiHudMarkers', label: 'Sem marcadores de POI no HUD' },
                         { key: 'noPoiEffects', label: 'Sem fumaça/efeitos de POI' },
                         { key: 'noFuelHullBars', label: 'Sem barras de combustível e casco' },
                         { key: 'noAutosave', label: 'Sem salvar progresso' },

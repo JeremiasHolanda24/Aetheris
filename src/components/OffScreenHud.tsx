@@ -18,7 +18,6 @@ export interface OffScreenHudHandle {
   updateMissionMarker: (
     marker: OffScreenIndicatorState & { label: string },
   ) => void;
-  updatePoiMarkers: (markers: readonly PoiHudMarkerState[]) => void;
   updateSonarMarkers: (
     markers: readonly PoiHudMarkerState[],
     alpha: number,
@@ -34,9 +33,9 @@ interface OffScreenHudProps {
   captureFlash: number | null;
   targetLocked: boolean;
   toast?: HudToastMessage | null;
+  sonarHintVisible?: boolean;
 }
 
-const POI_SLOT_INDICES = [0, 1, 2] as const;
 const SONAR_SLOT_INDICES = [0, 1, 2, 3, 4, 5, 6, 7] as const;
 
 function formatDist(meters: number): string {
@@ -46,26 +45,15 @@ function formatDist(meters: number): string {
   return `${Math.round(meters)}m`;
 }
 
-function getPoiGlyph(type: PoiHudMarkerState['type']): string {
-  switch (type) {
-    case 'crystal':
-      return '◆';
-    case 'wreck':
-      return '▲';
-    case 'ruin':
-      return '❖';
-  }
-}
-
 /**
- * Direct-DOM OffScreenIndicator + POI/Station/Platform/Mission Markers + Collect Prompt + Crosshair HUD:
+ * Direct-DOM OffScreenIndicator + Sonar/Ship/Station/Mission Markers + Collect Prompt + Crosshair HUD:
  * Updates screen-edge arrows, on-screen reticles, collect bar, re-entry glow/banner,
  * and hitmarker flashes via refs without triggering React re-renders of the HUD tree.
  */
 export const OffScreenHud = React.forwardRef<
   OffScreenHudHandle,
   OffScreenHudProps
->(({ captureFlash, targetLocked, toast = null }, ref) => {
+>(({ captureFlash, targetLocked, toast = null, sonarHintVisible = false }, ref) => {
   const offScreenWrapRef = useRef<HTMLDivElement | null>(null);
   const offScreenArrowRef = useRef<HTMLDivElement | null>(null);
   const offScreenPathRef = useRef<SVGPathElement | null>(null);
@@ -92,6 +80,7 @@ export const OffScreenHud = React.forwardRef<
   const stationCacheRef = useRef({
     mode: 'hidden' as 'hidden' | 'off' | 'on',
     transform: '',
+    opacity: '',
     angle: 9999,
     text: '',
     flashBucket: -1,
@@ -144,15 +133,6 @@ export const OffScreenHud = React.forwardRef<
       distText: '',
     })),
   );
-
-  const poiWrapRefs = useRef<Array<HTMLDivElement | null>>([null, null, null]);
-  const poiGlyphRefs = useRef<Array<HTMLSpanElement | null>>([null, null, null]);
-  const poiDistRefs = useRef<Array<HTMLSpanElement | null>>([null, null, null]);
-  const poiSlotCacheRef = useRef([
-    { visible: false, transform: '', opacity: '', glyph: '', color: '', distText: '' },
-    { visible: false, transform: '', opacity: '', glyph: '', color: '', distText: '' },
-    { visible: false, transform: '', opacity: '', glyph: '', color: '', distText: '' },
-  ]);
 
   const collectWrapRef = useRef<HTMLDivElement | null>(null);
   const collectTextRef = useRef<HTMLSpanElement | null>(null);
@@ -275,7 +255,8 @@ export const OffScreenHud = React.forwardRef<
 
     updateStationIndicator: (ind: StationIndicatorState) => {
       const cache = stationCacheRef.current;
-      if (!ind.active) {
+      const clampedAlpha = Math.min(1, Math.max(0, ind.alpha));
+      if (!ind.active || clampedAlpha <= 0.01) {
         if (cache.mode !== 'hidden') {
           if (stationOffWrapRef.current) stationOffWrapRef.current.style.display = 'none';
           if (stationOnWrapRef.current) stationOnWrapRef.current.style.display = 'none';
@@ -288,6 +269,7 @@ export const OffScreenHud = React.forwardRef<
       const rx = Math.round(ind.x);
       const ry = Math.round(ind.y);
       const transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+      const opacity = (clampedAlpha * (ind.onScreen ? 0.95 : 0.8)).toFixed(2);
       const flashBucket = Math.round(Math.min(1, Math.max(0, ind.sonarFlash)) * 20);
 
       if (!ind.onScreen) {
@@ -296,6 +278,7 @@ export const OffScreenHud = React.forwardRef<
           if (stationOnWrapRef.current) stationOnWrapRef.current.style.display = 'none';
           cache.mode = 'off';
           cache.transform = '';
+          cache.opacity = '';
           cache.angle = 9999;
           cache.text = '';
           cache.flashBucket = -1;
@@ -303,6 +286,10 @@ export const OffScreenHud = React.forwardRef<
         if (stationOffWrapRef.current && cache.transform !== transform) {
           stationOffWrapRef.current.style.transform = transform;
           cache.transform = transform;
+        }
+        if (stationOffWrapRef.current && cache.opacity !== opacity) {
+          stationOffWrapRef.current.style.opacity = opacity;
+          cache.opacity = opacity;
         }
         const angle = Math.round(ind.angleDeg);
         if (stationOffArrowRef.current && cache.angle !== angle) {
@@ -326,12 +313,17 @@ export const OffScreenHud = React.forwardRef<
           if (stationOnWrapRef.current) stationOnWrapRef.current.style.display = 'flex';
           cache.mode = 'on';
           cache.transform = '';
+          cache.opacity = '';
           cache.text = '';
           cache.flashBucket = -1;
         }
         if (stationOnWrapRef.current && cache.transform !== transform) {
           stationOnWrapRef.current.style.transform = transform;
           cache.transform = transform;
+        }
+        if (stationOnWrapRef.current && cache.opacity !== opacity) {
+          stationOnWrapRef.current.style.opacity = opacity;
+          cache.opacity = opacity;
         }
         if (stationOnLabelRef.current && cache.text !== distText) {
           stationOnLabelRef.current.textContent = distText;
@@ -507,64 +499,6 @@ export const OffScreenHud = React.forwardRef<
         }
 
         const distText = formatDist(m.distance);
-        if (c.distText !== distText) {
-          distEl.textContent = distText;
-          c.distText = distText;
-        }
-      }
-    },
-
-    updatePoiMarkers: (markers: readonly PoiHudMarkerState[]) => {
-      const cache = poiSlotCacheRef.current;
-      for (let i = 0; i < 3; i++) {
-        const wrap = poiWrapRefs.current[i];
-        const glyph = poiGlyphRefs.current[i];
-        const distEl = poiDistRefs.current[i];
-        const m = markers[i];
-        const c = cache[i];
-        if (!wrap || !glyph || !distEl) continue;
-
-        if (!m || !m.active) {
-          if (c.visible) {
-            wrap.style.display = 'none';
-            c.visible = false;
-          }
-          continue;
-        }
-
-        if (!c.visible) {
-          wrap.style.display = 'flex';
-          c.visible = true;
-        }
-
-        const rx = Math.round(m.x);
-        const ry = Math.round(m.y);
-        const transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
-        if (c.transform !== transform) {
-          wrap.style.transform = transform;
-          c.transform = transform;
-        }
-
-        const opacity = m.onScreen ? '0.94' : '0.78';
-        if (c.opacity !== opacity) {
-          wrap.style.opacity = opacity;
-          c.opacity = opacity;
-        }
-
-        const glyphStr = getPoiGlyph(m.type);
-        if (c.glyph !== glyphStr) {
-          glyph.textContent = glyphStr;
-          c.glyph = glyphStr;
-        }
-
-        if (c.color !== m.color) {
-          glyph.style.color = m.color;
-          glyph.style.borderColor = m.color;
-          distEl.style.color = m.color;
-          c.color = m.color;
-        }
-
-        const distText = `${Math.round(m.distance)}m`;
         if (c.distText !== distText) {
           distEl.textContent = distText;
           c.distText = distText;
@@ -800,35 +734,6 @@ export const OffScreenHud = React.forwardRef<
         }}
         className="fixed left-1/2 top-1/2 w-[110vmin] h-[110vmin] rounded-full border-2 border-cyan-300/80 shadow-[0_0_28px_rgba(34,211,238,0.45)_inset,0_0_24px_rgba(34,211,238,0.35)] pointer-events-none"
       />
-
-      {/* Up to 3 Nearest Proximity POI Markers (<= 400m) */}
-      {POI_SLOT_INDICES.map((slot) => (
-        <div
-          key={slot}
-          ref={(el) => {
-            poiWrapRefs.current[slot] = el;
-          }}
-          style={{ display: 'none' }}
-          className="absolute left-0 top-0 flex-col items-center pointer-events-none"
-        >
-          <span
-            ref={(el) => {
-              poiGlyphRefs.current[slot] = el;
-            }}
-            className="w-5 h-5 rounded border bg-[#05050d]/80 flex items-center justify-center text-[10px] leading-none font-bold"
-          >
-            ◆
-          </span>
-          <span
-            ref={(el) => {
-              poiDistRefs.current[slot] = el;
-            }}
-            className="mt-0.5 px-1 py-0.5 text-[10px] font-medium leading-none font-mono-tabular bg-[#05050d]/80 rounded"
-          >
-            0m
-          </span>
-        </div>
-      ))}
 
       {/* Up to 8 Sonar-Revealed POI Markers (dashed ring + SVG type icon + distance) */}
       {SONAR_SLOT_INDICES.map((slot) => (
@@ -1129,7 +1034,7 @@ export const OffScreenHud = React.forwardRef<
         </div>
         <div
           ref={stationOffIconRef}
-          className="mt-0.5 flex items-center gap-1 px-1.5 py-0.5 bg-[#05050d]/85 border border-violet-400/45 rounded whitespace-nowrap transition-transform duration-150"
+          className="mt-0.5 flex items-center gap-1 px-1.5 py-0.5 bg-[#05050d]/85 border border-dashed border-violet-400/55 rounded whitespace-nowrap transition-transform duration-150"
         >
           <svg
             width="13"
@@ -1156,14 +1061,14 @@ export const OffScreenHud = React.forwardRef<
         </div>
       </div>
 
-      {/* On-Screen Marker (Space Station) */}
+      {/* On-Screen Marker (Space Station, Sonar-Only) */}
       <div
         ref={stationOnWrapRef}
         className="absolute left-0 top-0 flex-col items-center hidden"
       >
         <div
           ref={stationOnIconRef}
-          className="w-7 h-7 rounded-full border border-violet-400/90 bg-[#05050d]/80 flex items-center justify-center transition-transform duration-150"
+          className="w-7 h-7 rounded-full border-2 border-dashed border-violet-400/90 bg-[#05050d]/80 flex items-center justify-center transition-transform duration-150"
         >
           <svg
             width="16"
@@ -1291,14 +1196,57 @@ export const OffScreenHud = React.forwardRef<
         </div>
       )}
 
-      {/* Economy / Hull / Fuel / Mission Alert Toast Banner */}
+      {/* Economy / Hull / Fuel / Mission / Sonar Alert Toast Banner */}
       {toast && (
         <div
           className={`absolute top-28 left-1/2 -translate-x-1/2 px-4 py-1.5 border rounded-lg text-center max-w-[92vw] ${toastStyles}`}
         >
-          <div className="text-xs font-medium font-display tracking-wide whitespace-nowrap truncate">
-            {toast.text}
+          <div className="text-xs font-medium font-display tracking-wide whitespace-nowrap truncate flex items-center justify-center gap-1.5">
+            {toast.icon === 'sonar' && (
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 20 20"
+                fill="none"
+                className="shrink-0 text-cyan-300"
+                aria-hidden="true"
+              >
+                <circle cx="10" cy="10" r="2.2" fill="currentColor" />
+                <path
+                  d="M6.3 6.3a5.2 5.2 0 0 1 7.4 0M3.8 3.8a8.8 8.8 0 0 1 12.4 0M13.7 13.7a5.2 5.2 0 0 1-7.4 0M16.2 16.2a8.8 8.8 0 0 1-12.4 0"
+                  stroke="currentColor"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                />
+              </svg>
+            )}
+            <span className="truncate">{toast.text}</span>
           </div>
+        </div>
+      )}
+
+      {/* First-Time Sonar Hint (6s on initial launch) */}
+      {sonarHintVisible && (
+        <div className="absolute bottom-24 sm:bottom-10 left-1/2 -translate-x-1/2 px-3.5 py-2 bg-[#090c16]/90 border border-cyan-400/40 rounded-lg max-w-[90vw] sm:max-w-md flex items-center gap-2">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 20 20"
+            fill="none"
+            className="shrink-0 text-cyan-300"
+            aria-hidden="true"
+          >
+            <circle cx="10" cy="10" r="2.2" fill="currentColor" />
+            <path
+              d="M6.3 6.3a5.2 5.2 0 0 1 7.4 0M3.8 3.8a8.8 8.8 0 0 1 12.4 0M13.7 13.7a5.2 5.2 0 0 1-7.4 0M16.2 16.2a8.8 8.8 0 0 1-12.4 0"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+            />
+          </svg>
+          <span className="text-xs text-cyan-100/95 leading-snug">
+            Use o sonar (Q ou botão Sonar) para encontrar pontos de interesse e a estação.
+          </span>
         </div>
       )}
     </div>

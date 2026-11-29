@@ -34,6 +34,7 @@ import {
 
 const STORAGE_KEY = 'aetheris.config.v2';
 const LEGACY_STORAGE_KEY = 'aetheris.config.v1';
+const SONAR_HINT_STORAGE_KEY = 'aetheris.sonarHintSeen.v1';
 const SAVE_DEBOUNCE_MS = 300;
 
 interface LoadedSettings {
@@ -315,7 +316,31 @@ export default function App() {
   const [showDescentModal, setShowDescentModal] = useState(false);
   const [captureFlash, setCaptureFlash] = useState<number | null>(null);
   const [hudToast, setHudToast] = useState<HudToastMessage | null>(null);
+  const [sonarHintVisible, setSonarHintVisible] = useState(false);
   const [contextLost, setContextLost] = useState(false);
+
+  useEffect(() => {
+    let seen = false;
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        seen = window.localStorage.getItem(SONAR_HINT_STORAGE_KEY) === '1';
+        if (!seen) {
+          window.localStorage.setItem(SONAR_HINT_STORAGE_KEY, '1');
+        }
+      }
+    } catch {
+      seen = true;
+    }
+    if (seen) return;
+
+    setSonarHintVisible(true);
+    const timerId = window.setTimeout(() => {
+      setSonarHintVisible(false);
+    }, 6000);
+    return () => {
+      window.clearTimeout(timerId);
+    };
+  }, []);
 
   useEffect(() => {
     const syncViewportState = () => {
@@ -371,7 +396,6 @@ export default function App() {
         setDockOpen(false);
         setStoreOpen(true);
       },
-      onPoiMarkersFrame: (markers) => hudRef.current?.updatePoiMarkers(markers),
       onSonarMarkersFrame: (markers, alpha) =>
         hudRef.current?.updateSonarMarkers(markers, alpha),
       onSonarHudFrame: (sonar) => {
@@ -384,13 +408,18 @@ export default function App() {
       onCollectHudFrame: (collect) => hudRef.current?.updateCollectHud(collect),
       onHudToast: (toast) => {
         const id = ++toastIdRef.current;
-        setHudToast({ id, text: toast.text, tone: toast.tone });
+        setHudToast({
+          id,
+          text: toast.text,
+          tone: toast.tone,
+          icon: toast.icon,
+        });
         if (toastTimerRef.current !== null) {
           window.clearTimeout(toastTimerRef.current);
         }
         toastTimerRef.current = window.setTimeout(() => {
           setHudToast((cur) => (cur?.id === id ? null : cur));
-        }, 2800);
+        }, toast.durationMs ?? 2800);
       },
       onReentryFrame: (intensity, hideGlow) =>
         hudRef.current?.updateReentry(intensity, hideGlow),
@@ -861,6 +890,7 @@ export default function App() {
         captureFlash={captureFlash}
         targetLocked={targetLocked}
         toast={hudToast}
+        sonarHintVisible={sonarHintVisible}
       />
 
       {/* Mobile touch controls stay active on touch devices without needing a disable button */}
