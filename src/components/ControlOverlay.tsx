@@ -29,8 +29,10 @@ import {
   OtherDrawBreakdown,
   QualityLevel,
   SimulationConfig,
+  StationColliderStats,
   TelemetrySnapshot,
 } from '../types/simulation';
+import type { StationTestSpot } from '../engine/SpaceStationManager';
 
 interface TelemetryHeaderProps {
   telemetry: TelemetrySnapshot;
@@ -664,6 +666,7 @@ interface ControlDockProps {
   floraDraws: number;
   otherDraws: number;
   otherBreakdown: OtherDrawBreakdown;
+  stationColliderStats: StationColliderStats;
   benchmarkActive: boolean;
   onActiveSliderChange: (id: string | null) => void;
   onToggleAutoQuality: () => void;
@@ -685,6 +688,9 @@ interface ControlDockProps {
   onTeleportNearestPoi: () => void;
   onTeleportToStationPlatform1: () => void;
   onTeleportToStationConcourse: () => void;
+  onTeleportStationTestSpot: (spot: StationTestSpot) => void;
+  onAuditStationColliders: () => void;
+  onScanStationLightLeaks: () => void;
 }
 
 type DockTab = 'flight' | 'planet' | 'backdrop' | 'camera';
@@ -765,6 +771,7 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
     floraDraws,
     otherDraws,
     otherBreakdown,
+    stationColliderStats,
     benchmarkActive,
     onActiveSliderChange,
     onToggleAutoQuality,
@@ -786,6 +793,9 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
     onTeleportNearestPoi,
     onTeleportToStationPlatform1,
     onTeleportToStationConcourse,
+    onTeleportStationTestSpot,
+    onAuditStationColliders,
+    onScanStationLightLeaks,
   }) => {
     const [activeTab, setActiveTab] = useState<DockTab>('flight');
     const [confirmNewGame, setConfirmNewGame] = useState(false);
@@ -1305,6 +1315,7 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                         { key: 'terrainFewerPatches', label: 'Terreno com menos patches' },
                         { key: 'useStandardTerrain', label: 'Terreno: material padrão (Standard)' },
                         { key: 'showColliders', label: 'Mostrar colisores' },
+                        { key: 'showStationColliders', label: 'Mostrar colisores da estação' },
                       ] as Array<{ key: keyof DiagnosticFlags; label: string }>
                     ).map((item) => {
                       const active = diagnostics[item.key];
@@ -1370,6 +1381,44 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                     >
                       Completar missão ativa
                     </button>
+                  </div>
+                  <div className="mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                    <span className="text-[11px] font-medium text-slate-400 mr-1">
+                      Colisores da estação:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={onAuditStationColliders}
+                      className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-400/45 transition-colors cursor-pointer"
+                    >
+                      Auditar colisores da estação
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onScanStationLightLeaks}
+                      className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border-rose-400/45 transition-colors cursor-pointer"
+                    >
+                      Procurar vazamentos de luz
+                    </button>
+                    {(
+                      [
+                        { spot: 'arm0-tip', label: 'Ponta braço 0' },
+                        { spot: 'solar-wing', label: 'Asa solar' },
+                        { spot: 'crown', label: 'Coroa' },
+                        { spot: 'under-pad2', label: 'Debaixo plat. 2' },
+                        { spot: 'arm1-corridor', label: 'Corredor braço 1' },
+                      ] as Array<{ spot: StationTestSpot; label: string }>
+                    ).map((item) => (
+                      <button
+                        key={item.spot}
+                        type="button"
+                        disabled={benchmarkActive}
+                        onClick={() => onTeleportStationTestSpot(item.spot)}
+                        className="px-2 py-1 text-[11px] font-medium rounded-md border bg-slate-800/90 hover:bg-slate-700/80 text-slate-200 border-white/15 disabled:opacity-40 transition-colors cursor-pointer"
+                      >
+                        {item.label}
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
@@ -1578,6 +1627,12 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
                 outros:{' '}
                 <strong className="text-slate-200 font-medium">
                   nave {otherBreakdown.nave} · alvo {otherBreakdown.alvo} · fundo {otherBreakdown.fundo} · atm/lua {otherBreakdown.atmLua} · fx {otherBreakdown.fx}
+                </strong>
+              </span>
+              <span className="text-slate-400">
+                estação:{' '}
+                <strong className="text-slate-200 font-medium">
+                  OBB {stationColliderStats.obb} · Cil {stationColliderStats.cyl} · Esf {stationColliderStats.sphere} · testes {stationColliderStats.shipTests}/{stationColliderStats.charTests} · {stationColliderStats.avgMs.toFixed(2)} ms (pior {stationColliderStats.worstMs.toFixed(2)})
                 </strong>
               </span>
               <span>

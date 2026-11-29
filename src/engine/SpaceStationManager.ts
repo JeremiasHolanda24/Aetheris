@@ -1,18 +1,48 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { PlanetParams, StationKioskId } from '../types/simulation';
+import {
+  PlanetParams,
+  StationColliderAuditReport,
+  StationColliderStats,
+  StationKioskId,
+  StationLightLeakPoint,
+  StationLightLeakReport,
+} from '../types/simulation';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
-import { ShipColliderBox } from './proceduralModels';
+import {
+  STATION_AIRLOCK_R,
+  STATION_ARM_ANGLES,
+  STATION_PLATFORM_CENTER_R,
+  STATION_PLATFORM_HALF_SIZE,
+  STATION_SPINNER_BOTTOM_Y,
+  STATION_SPINNER_TOP_Y,
+  StationBoundsInfo,
+  StationCollider,
+  StationInteriorBounds,
+  StationLayoutData,
+  StationLayoutPiece,
+  StationZoneId,
+  auditStationColliders,
+  createBoxCollider,
+  createCylCollider,
+  generateStationLayout,
+  raycastStationColliderSegment,
+  recomputeZoneBounds,
+} from './StationLayout';
 
 export const STATION_DISTANCE_FACTOR = 5;
-export const STATION_GRAVITY_RADIUS = 160;
-export const STATION_GRAVITY_MIN_Y = -15;
-export const STATION_GRAVITY_MAX_Y = 45;
 export const STATION_INTERACT_RADIUS = 2.5;
 
-export const PLATFORM_CENTER_R = 110;
-export const PLATFORM_HALF_SIZE = 16; // 32 m x 32 m open landing pad
-export const AIRLOCK_R = 94;
+export const PLATFORM_CENTER_R = STATION_PLATFORM_CENTER_R;
+export const PLATFORM_HALF_SIZE = STATION_PLATFORM_HALF_SIZE;
+export const AIRLOCK_R = STATION_AIRLOCK_R;
+
+export type StationTestSpot =
+  | 'arm0-tip'
+  | 'solar-wing'
+  | 'crown'
+  | 'under-pad2'
+  | 'arm1-corridor';
 
 const LOD_DETAIL_DIST_SQ = 900 * 900;
 const VISIBILITY_MAX_DIST_SQ = 4500 * 4500;
@@ -22,9 +52,6 @@ const CORE_HALL_VISIBLE_RAD_SQ = 104 * 104;
 const DOOR_VISIBLE_DIST_SQ = 62 * 62;
 const HOLOGRAM_VISIBLE_DIST_SQ = 88 * 88;
 const DOOR_TRIGGER_DIST_SQ = 3.0 * 3.0;
-
-// 4 radial arms along +Z (0), +X (1), -Z (2), -X (3)
-const ARM_ANGLES = [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5] as const;
 
 const _landDir = new THREE.Vector3();
 const _moonCenter = new THREE.Vector3();
@@ -47,25 +74,12 @@ const _tmpQuat = new THREE.Quaternion();
 const _tmpScale = new THREE.Vector3();
 const _tmpMat = new THREE.Matrix4();
 const _euler = new THREE.Euler();
+const _rayTmpNorm: [number, number, number] = [0, 0, 0];
+const _rayBestNorm: [number, number, number] = [0, 0, 0];
 
 interface ColoredPart {
   geo: THREE.BufferGeometry;
   color: number;
-}
-
-interface InteriorBoxDef {
-  id: string;
-  zone: 'core' | 'arm0' | 'arm1' | 'arm2' | 'arm3';
-  matGroup: 'shell' | 'emissive';
-  color: number;
-  cx: number;
-  cy: number;
-  cz: number;
-  sx: number;
-  sy: number;
-  sz: number;
-  ry?: number;
-  collideChar: boolean;
 }
 
 interface KioskAnchor {
@@ -143,6 +157,51 @@ function makeSphere(
   return g;
 }
 
+function buildGeometryFromPiece(
+  p: StationLayoutPiece,
+  yOffset = 0,
+): THREE.BufferGeometry {
+  const py = p.y - yOffset;
+  if (p.shape === 'cyl') {
+    return makeCyl(
+      p.rt ?? 1,
+      p.rb ?? 1,
+      p.h ?? 1,
+      p.segs ?? 12,
+      p.x,
+      py,
+      p.z,
+      p.rx ?? 0,
+      p.ry ?? 0,
+      p.rz ?? 0,
+    );
+  }
+  if (p.shape === 'sphere') {
+    return makeSphere(
+      p.r ?? 1,
+      p.wSegs ?? 8,
+      p.hSegs ?? 6,
+      p.x,
+      py,
+      p.z,
+      p.scaleX ?? 1,
+      p.scaleY ?? 1,
+      p.scaleZ ?? 1,
+    );
+  }
+  return makeBox(
+    p.sx ?? 1,
+    p.sy ?? 1,
+    p.sz ?? 1,
+    p.x,
+    py,
+    p.z,
+    p.rx ?? 0,
+    p.ry ?? 0,
+    p.rz ?? 0,
+  );
+}
+
 function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
   const normalized = parts.map((part) => {
     const g = part.geo.index ? part.geo.toNonIndexed() : part.geo;
@@ -173,81 +232,168 @@ function mergeColoredParts(parts: ColoredPart[]): THREE.BufferGeometry {
   return merged;
 }
 
-function createObbCollider(
-  id: string,
-  cx: number,
-  cy: number,
-  cz: number,
-  sx: number,
-  sy: number,
-  sz: number,
-  ry = 0,
-): ShipColliderBox {
-  const hx = sx * 0.5;
-  const hy = sy * 0.5;
-  const hz = sz * 0.5;
-  const hasYaw = Math.abs(ry) > 1e-4;
-  return {
-    id,
-    min: new THREE.Vector3(cx - hx, cy - hy, cz - hz),
-    max: new THREE.Vector3(cx + hx, cy + hy, cz + hz),
-    hasYaw,
-    cx,
-    cz,
-    hx,
-    hz,
-    cosYaw: hasYaw ? Math.cos(ry) : 1,
-    sinYaw: hasYaw ? Math.sin(ry) : 0,
-  };
+const CYL_WIRE_SEGS = 16;
+const SPHERE_WIRE_SEGS = 16;
+
+function countColliderWireVertices(c: StationCollider): number {
+  if (c.kind === 'obb') return 24;
+  if (c.kind === 'cyl') return (CYL_WIRE_SEGS * 2 + 4) * 2;
+  return SPHERE_WIRE_SEGS * 3 * 2;
 }
 
-/**
- * Adds 7-segment emissive digit (1..4) flat on platform deck or sign panel.
- */
-function addDigitSegments(
-  parts: ColoredPart[],
-  digit: 1 | 2 | 3 | 4,
-  cx: number,
-  cy: number,
-  cz: number,
-  armAngle: number,
-  scale: number,
-  color: number,
-): void {
-  // Segments: a(top), b(tr), c(br), d(bot), e(bl), f(tl), g(mid)
-  const maskByDigit: Record<number, number> = {
-    1: 0b0000110, // b,c
-    2: 0b1011011, // a,b,d,e,g
-    3: 0b1001111, // a,b,c,d,g
-    4: 0b1100110, // b,c,f,g
-  };
-  const mask = maskByDigit[digit];
-  const w = 1.6 * scale;
-  const h = 2.6 * scale;
-  const t = 0.28 * scale;
-  const thickY = 0.06;
+function writeObbWireVertices(
+  pos: Float32Array,
+  vertOffset: number,
+  c: StationCollider,
+): number {
+  let idx = vertOffset * 3;
+  const hx = c.hx;
+  const hy = c.hy;
+  const hz = c.hz;
+  const cosY = c.cosYaw;
+  const sinY = c.sinYaw;
 
-  const fx = Math.sin(armAngle);
-  const fz = Math.cos(armAngle);
-  const rx = Math.cos(armAngle);
-  const rz = -Math.sin(armAngle);
+  const cornersX = [
+    -hx, hx, hx, -hx,
+    -hx, hx, hx, -hx,
+  ];
+  const cornersY = [
+    -hy, -hy, -hy, -hy,
+    hy, hy, hy, hy,
+  ];
+  const cornersZ = [
+    -hz, -hz, hz, hz,
+    -hz, -hz, hz, hz,
+  ];
 
-  const pushSeg = (lx: number, lz: number, sw: number, sd: number) => {
-    const wx = cx + rx * lx + fx * lz;
-    const wz = cz + rz * lx + fz * lz;
-    parts.push({
-      geo: makeBox(sw, thickY, sd, wx, cy, wz, 0, armAngle, 0),
-      color,
-    });
-  };
+  const wx = new Float64Array(8);
+  const wy = new Float64Array(8);
+  const wz = new Float64Array(8);
+  for (let i = 0; i < 8; i++) {
+    const lx = cornersX[i];
+    const lz = cornersZ[i];
+    wx[i] = c.cx + (c.hasYaw ? lx * cosY + lz * sinY : lx);
+    wy[i] = c.cy + cornersY[i];
+    wz[i] = c.cz + (c.hasYaw ? -lx * sinY + lz * cosY : lz);
+  }
 
-  if (mask & 0b0000001) pushSeg(0, h * 0.5, w, t); // a
-  if (mask & 0b0000010) pushSeg(w * 0.5, h * 0.25, t, h * 0.5); // b
-  if (mask & 0b0000100) pushSeg(w * 0.5, -h * 0.25, t, h * 0.5); // c
-  if (mask & 0b0001000) pushSeg(0, -h * 0.5, w, t); // d
-  if (mask & 0b0010000) pushSeg(-w * 0.5, -h * 0.25, t, h * 0.5); // e
-  if (mask & 0b0100000) pushSeg(-w * 0.5, h * 0.25, t, h * 0.5); // f
-  if (mask & 0b1000000) pushSeg(0, 0, w, t); // g
+  const edges = [
+    0, 1, 1, 2, 2, 3, 3, 0,
+    4, 5, 5, 6, 6, 7, 7, 4,
+    0, 4, 1, 5, 2, 6, 3, 7,
+  ];
+  for (let e = 0; e < edges.length; e++) {
+    const k = edges[e];
+    pos[idx++] = wx[k];
+    pos[idx++] = wy[k];
+    pos[idx++] = wz[k];
+  }
+  return vertOffset + 24;
+}
+
+function writeColliderWireframe(
+  pos: Float32Array,
+  col: Float32Array,
+  vertOffset: number,
+  c: StationCollider,
+): number {
+  let r = 0.98;
+  let g = 0.8;
+  let b = 0.08;
+  if (c.invisible) {
+    r = 0.23;
+    g = 0.51;
+    b = 0.96;
+  } else if (c.collide === 'ship') {
+    r = 0.94;
+    g = 0.27;
+    b = 0.27;
+  } else if (c.collide === 'char') {
+    r = 0.13;
+    g = 0.77;
+    b = 0.37;
+  }
+
+  let endOffset = vertOffset;
+  if (c.kind === 'obb') {
+    endOffset = writeObbWireVertices(pos, vertOffset, c);
+  } else if (c.kind === 'cyl') {
+    let idx = vertOffset * 3;
+    for (let i = 0; i < CYL_WIRE_SEGS; i++) {
+      const a0 = (i / CYL_WIRE_SEGS) * Math.PI * 2;
+      const a1 = ((i + 1) / CYL_WIRE_SEGS) * Math.PI * 2;
+      const x0 = c.cx + Math.cos(a0) * c.radius;
+      const z0 = c.cz + Math.sin(a0) * c.radius;
+      const x1 = c.cx + Math.cos(a1) * c.radius;
+      const z1 = c.cz + Math.sin(a1) * c.radius;
+      // Top ring
+      pos[idx++] = x0;
+      pos[idx++] = c.y1;
+      pos[idx++] = z0;
+      pos[idx++] = x1;
+      pos[idx++] = c.y1;
+      pos[idx++] = z1;
+      // Bottom ring
+      pos[idx++] = x0;
+      pos[idx++] = c.y0;
+      pos[idx++] = z0;
+      pos[idx++] = x1;
+      pos[idx++] = c.y0;
+      pos[idx++] = z1;
+    }
+    for (let s = 0; s < 4; s++) {
+      const a = (s / 4) * Math.PI * 2;
+      const vx = c.cx + Math.cos(a) * c.radius;
+      const vz = c.cz + Math.sin(a) * c.radius;
+      pos[idx++] = vx;
+      pos[idx++] = c.y0;
+      pos[idx++] = vz;
+      pos[idx++] = vx;
+      pos[idx++] = c.y1;
+      pos[idx++] = vz;
+    }
+    endOffset = vertOffset + (CYL_WIRE_SEGS * 2 + 4) * 2;
+  } else {
+    let idx = vertOffset * 3;
+    for (let i = 0; i < SPHERE_WIRE_SEGS; i++) {
+      const a0 = (i / SPHERE_WIRE_SEGS) * Math.PI * 2;
+      const a1 = ((i + 1) / SPHERE_WIRE_SEGS) * Math.PI * 2;
+      const c0 = Math.cos(a0) * c.radius;
+      const s0 = Math.sin(a0) * c.radius;
+      const c1 = Math.cos(a1) * c.radius;
+      const s1 = Math.sin(a1) * c.radius;
+      // XZ equator
+      pos[idx++] = c.cx + c0;
+      pos[idx++] = c.cy;
+      pos[idx++] = c.cz + s0;
+      pos[idx++] = c.cx + c1;
+      pos[idx++] = c.cy;
+      pos[idx++] = c.cz + s1;
+      // XY loop
+      pos[idx++] = c.cx + c0;
+      pos[idx++] = c.cy + s0;
+      pos[idx++] = c.cz;
+      pos[idx++] = c.cx + c1;
+      pos[idx++] = c.cy + s1;
+      pos[idx++] = c.cz;
+      // YZ loop
+      pos[idx++] = c.cx;
+      pos[idx++] = c.cy + c0;
+      pos[idx++] = c.cz + s0;
+      pos[idx++] = c.cx;
+      pos[idx++] = c.cy + c1;
+      pos[idx++] = c.cz + s1;
+    }
+    endOffset = vertOffset + SPHERE_WIRE_SEGS * 3 * 2;
+  }
+
+  for (let v = vertOffset; v < endOffset; v++) {
+    const ci = v * 3;
+    col[ci] = r;
+    col[ci + 1] = g;
+    col[ci + 2] = b;
+  }
+  return endOffset;
 }
 
 export interface StationState {
@@ -270,22 +416,16 @@ export interface StationInteractQuery {
   distance: number;
 }
 
-export interface NpcColliderInfo {
-  x: number;
-  z: number;
-  radius: number;
-  height: number;
-}
-
 export class SpaceStationManager {
   public readonly root = new THREE.Group();
   public readonly lodExteriorGroup = new THREE.Group();
   public readonly extDetailGroup = new THREE.Group();
   public readonly interiorGroup = new THREE.Group();
 
-  public readonly colliders: ShipColliderBox[] = [];
-  public readonly shipBlockingBoxes: ShipColliderBox[] = [];
-  public readonly npcColliders: NpcColliderInfo[] = [];
+  private readonly layout: StationLayoutData;
+  private readonly dynamicColliders: StationCollider[] = [];
+  private readonly allDebugColliders: StationCollider[] = [];
+  private readonly outerHorizRadius: number;
 
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly materials: THREE.Material[] = [];
@@ -295,15 +435,28 @@ export class SpaceStationManager {
 
   private readonly coreHallGroup = new THREE.Group();
   private readonly armCorridorMeshes: THREE.Mesh[] = [];
+  private readonly extRayMeshes: THREE.Mesh[] = [];
+  private readonly intRayMeshes: THREE.Mesh[] = [];
   private readonly airlockDoorsInstanced: THREE.InstancedMesh;
   private readonly hologramsInstanced: THREE.InstancedMesh;
   private readonly npcBodyInstanced: THREE.InstancedMesh;
   private readonly npcEyesInstanced: THREE.InstancedMesh;
+  private readonly lightLeakMarkersInstanced: THREE.InstancedMesh;
+  private readonly scanMaterials: THREE.Material[] = [];
+  private nearDrawCallsCount = 0;
+  private nearTrisCount = 0;
+  private totalTrisCount = 0;
 
-  private readonly doorLeftCols: ShipColliderBox[] = [];
-  private readonly doorRightCols: ShipColliderBox[] = [];
+  private readonly doorLeftCols: StationCollider[] = [];
+  private readonly doorRightCols: StationCollider[] = [];
   private readonly doorOpenT = [0, 0, 0, 0];
   private readonly doorWasWantingOpen = [false, false, false, false];
+
+  private debugWireLines: THREE.LineSegments | null = null;
+  private debugWireGeo: THREE.BufferGeometry | null = null;
+  private debugWireMat: THREE.LineBasicMaterial | null = null;
+  private readonly doorWireVertOffsets: number[] = [];
+  private debugWireVisible = false;
 
   private readonly center = new THREE.Vector3();
   private readonly quaternion = new THREE.Quaternion();
@@ -325,6 +478,20 @@ export class SpaceStationManager {
   private interiorVisible = false;
   private coreHallVisible = false;
   private lastPlanetRadius = -1;
+
+  private readonly colliderStats: StationColliderStats = {
+    obb: 0,
+    cyl: 0,
+    sphere: 0,
+    shipTests: 0,
+    charTests: 0,
+    avgMs: 0,
+    worstMs: 0,
+  };
+  private frameCollisionMs = 0;
+  private frameShipTests = 0;
+  private frameCharTests = 0;
+  private worstMsCooldown = 0;
 
   private readonly stateView: StationState;
   private readonly warmupSavedVisibles = new Map<THREE.Object3D, boolean>();
@@ -349,6 +516,15 @@ export class SpaceStationManager {
     this.interiorGroup.add(this.coreHallGroup);
     scene.add(this.root);
 
+    this.layout = generateStationLayout();
+    const b = this.layout.bounds;
+    this.outerHorizRadius = Math.max(
+      Math.abs(b.minX),
+      Math.abs(b.maxX),
+      Math.abs(b.minZ),
+      Math.abs(b.maxZ),
+    );
+
     const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
       this.geometries.push(g);
       return g;
@@ -358,7 +534,6 @@ export class SpaceStationManager {
       return m;
     };
 
-    // Few shared Lambert + emissive materials (ZERO dynamic lights, fog disabled for 3500 m+ space visibility)
     const extHullMat = trackMat(
       new THREE.MeshLambertMaterial({
         color: 0xffffff,
@@ -388,6 +563,7 @@ export class SpaceStationManager {
         color: 0xffffff,
         vertexColors: true,
         emissive: 0x26233d,
+        side: THREE.DoubleSide,
         fog: false,
       }),
     );
@@ -398,455 +574,160 @@ export class SpaceStationManager {
         fog: false,
       }),
     );
-
-    const COLOR_DARK_HULL = 0x1b2232;
-    const COLOR_DECK = 0x222b3d;
-    const COLOR_ARM_STEEL = 0x2d3852;
-    const COLOR_VIOLET = 0x6d28d9;
-    const COLOR_DEEP_VIOLET = 0x4c1d95;
-    const COLOR_TURQUOISE = 0x0d9488;
-    const COLOR_BRIGHT_TEAL = 0x14b8a6;
-    const COLOR_SOLAR_CELL = 0x0f3b5e;
-    const COLOR_AMBER = 0xf59e0b;
-    const COLOR_CYAN = 0x38bdf8;
-    const COLOR_WARM_TRIM = 0xfbbf24;
-    const COLOR_INT_FLOOR = 0x222a3f;
-    const COLOR_INT_WALL = 0x2b344d;
-    const COLOR_INT_CEIL = 0x1c2336;
-    const COLOR_INT_PILLAR = 0x3a4768;
-    const COLOR_COUNTER = 0x334155;
-    const COLOR_BENCH = 0x475569;
+    this.scanMaterials.push(extHullMat, extAccentMat, extSolarMat, intShellMat, emissiveMat);
 
     // =======================================================================
-    // 1. EXTERIOR DETAIL (<= 600 m) — 6 draw calls total
+    // 1. BUILD EXTERIOR, LOD & INTERIOR MESHES FROM StationLayout
     // =======================================================================
-    const extHullParts: ColoredPart[] = [
-      // Central Core 110m cylinder (radius 55m, lower & upper body)
-      { geo: makeCyl(55, 51, 14, 16, 0, -9.5, 0), color: COLOR_DARK_HULL },
-      { geo: makeCyl(52, 55, 16, 16, 0, 14.0, 0), color: COLOR_ARM_STEEL },
-      { geo: makeCyl(32, 46, 10, 16, 0, 25.0, 0), color: COLOR_DARK_HULL },
-      { geo: makeCyl(20, 44, 10, 12, 0, -21.0, 0), color: COLOR_DARK_HULL },
-      // Central spire & lower comms array
-      { geo: makeCyl(1.8, 4.5, 16, 8, 0, 36.0, 0), color: COLOR_ARM_STEEL },
-      { geo: makeCyl(1.4, 3.2, 12, 8, 0, -31.0, 0), color: COLOR_ARM_STEEL },
-    ];
-
-    const extAccentParts: ColoredPart[] = [
-      // Core violet & turquoise outer rings
-      { geo: makeCyl(56.5, 56.5, 3.2, 16, 0, 2.2, 0), color: COLOR_DEEP_VIOLET },
-      { geo: makeCyl(54.8, 54.8, 2.4, 16, 0, 9.2, 0), color: COLOR_TURQUOISE },
-      { geo: makeCyl(53.2, 53.2, 2.2, 16, 0, 18.8, 0), color: COLOR_VIOLET },
-      { geo: makeCyl(48.0, 48.0, 2.2, 16, 0, -14.8, 0), color: COLOR_TURQUOISE },
-      // Upper crown dome trim
-      { geo: makeCyl(24, 30, 3.2, 12, 0, 30.2, 0), color: COLOR_VIOLET },
-    ];
-
+    const extHullParts: ColoredPart[] = [];
+    const extAccentParts: ColoredPart[] = [];
     const extSolarParts: ColoredPart[] = [];
     const extEmissiveParts: ColoredPart[] = [];
+    const spinnerTopParts: ColoredPart[] = [];
+    const spinnerBotParts: ColoredPart[] = [];
+    const lodHullParts: ColoredPart[] = [];
+    const lodEmissiveParts: ColoredPart[] = [];
+    const coreShellParts: ColoredPart[] = [];
+    const coreEmissiveParts: ColoredPart[] = [];
+    const armShellParts: ColoredPart[][] = [[], [], [], []];
 
-    // Core glowing window rings (16 segments around r = 55.6 m at y = 5.4 m & y = 14.0 m)
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + Math.PI / 16;
-      const wx = Math.sin(a) * 55.4;
-      const wz = Math.cos(a) * 55.4;
-      extEmissiveParts.push({
-        geo: makeBox(11.5, 1.5, 0.9, wx, 5.4, wz, 0, a, 0),
-        color: i % 2 === 0 ? COLOR_AMBER : COLOR_CYAN,
-      });
-      extEmissiveParts.push({
-        geo: makeBox(9.0, 1.2, 0.9, wx * 0.96, 14.2, wz * 0.96, 0, a, 0),
-        color: COLOR_WARM_TRIM,
-      });
-    }
+    for (let i = 0; i < this.layout.pieces.length; i++) {
+      const p = this.layout.pieces[i];
+      if (p.invisible) continue;
 
-    // 4 Radial Arms + Open Landing Platforms + Solar Wings + Antennae + Platform Beacons
-    for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
-      const fx = Math.sin(a);
-      const fz = Math.cos(a);
-      const rx = Math.cos(a);
-      const rz = -Math.sin(a);
-
-      const placeArm = (
-        parts: ColoredPart[],
-        u: number,
-        y: number,
-        r: number,
-        w: number,
-        h: number,
-        d: number,
-        color: number,
-      ) => {
-        const wx = rx * u + fx * r;
-        const wz = rz * u + fz * r;
-        parts.push({
-          geo: makeBox(w, h, d, wx, y, wz, 0, a, 0),
-          color,
-        });
+      const yOffset =
+        p.group === 'spinnerTop'
+          ? STATION_SPINNER_TOP_Y
+          : p.group === 'spinnerBottom'
+            ? STATION_SPINNER_BOTTOM_Y
+            : 0;
+      const part: ColoredPart = {
+        geo: buildGeometryFromPiece(p, yOffset),
+        color: p.color,
       };
 
-      // Arm bridge structural shell enclosing the corridor (r = 52 .. 94)
-      placeArm(extHullParts, 0, -1.5, 73, 9.0, 3.0, 44, COLOR_DARK_HULL);
-      placeArm(extHullParts, 0, 5.1, 73, 8.6, 1.4, 44, COLOR_ARM_STEEL);
-      placeArm(extHullParts, -4.1, 2.2, 73, 1.0, 5.2, 44, COLOR_ARM_STEEL);
-      placeArm(extHullParts, 4.1, 2.2, 73, 1.0, 5.2, 44, COLOR_ARM_STEEL);
-      // Ducts & violet/turquoise accent ribs along arm
-      placeArm(extAccentParts, -4.9, 2.3, 73, 0.9, 2.2, 40, COLOR_VIOLET);
-      placeArm(extAccentParts, 4.9, 2.3, 73, 0.9, 2.2, 40, COLOR_VIOLET);
-      placeArm(extAccentParts, 0, 6.0, 73, 3.6, 0.8, 38, COLOR_TURQUOISE);
-      // Glowing side conduit strip on arm
-      placeArm(extEmissiveParts, -5.4, 2.3, 73, 0.25, 0.45, 36, COLOR_CYAN);
-      placeArm(extEmissiveParts, 5.4, 2.3, 73, 0.25, 0.45, 36, COLOR_CYAN);
-
-      // Large Solar Panel Wings extending laterally from each arm (r = 72)
-      for (const side of [-1, 1]) {
-        placeArm(extAccentParts, side * 19.5, 1.4, 72, 28, 0.6, 10.5, COLOR_TURQUOISE);
-        placeArm(extSolarParts, side * 19.5, 1.78, 72, 26, 0.25, 9.0, COLOR_SOLAR_CELL);
-        placeArm(extHullParts, side * 7.5, 1.4, 72, 4.5, 1.1, 2.0, COLOR_ARM_STEEL);
+      switch (p.group) {
+        case 'hull':
+          extHullParts.push(part);
+          break;
+        case 'accent':
+          extAccentParts.push(part);
+          break;
+        case 'solar':
+          extSolarParts.push(part);
+          break;
+        case 'emissive':
+          extEmissiveParts.push(part);
+          break;
+        case 'spinnerTop':
+          spinnerTopParts.push(part);
+          break;
+        case 'spinnerBottom':
+          spinnerBotParts.push(part);
+          break;
+        case 'lodHull':
+          lodHullParts.push(part);
+          break;
+        case 'lodEmissive':
+          lodEmissiveParts.push(part);
+          break;
+        case 'intEmissive':
+          coreEmissiveParts.push(part);
+          break;
+        case 'intShell':
+          if (p.module === 'interior-core') {
+            coreShellParts.push(part);
+          } else if (p.module === 'interior-arm0') {
+            armShellParts[0].push(part);
+          } else if (p.module === 'interior-arm1') {
+            armShellParts[1].push(part);
+          } else if (p.module === 'interior-arm2') {
+            armShellParts[2].push(part);
+          } else if (p.module === 'interior-arm3') {
+            armShellParts[3].push(part);
+          } else {
+            coreShellParts.push(part);
+          }
+          break;
       }
-
-      // Open 32m x 32m Landing Platform (r = 94 .. 126, deck at y = 0, NO roof!)
-      placeArm(extHullParts, 0, -1.25, PLATFORM_CENTER_R, 32, 2.5, 32, COLOR_DECK);
-      // Under-platform structural keel
-      placeArm(extHullParts, 0, -4.4, PLATFORM_CENTER_R, 20, 4.0, 22, COLOR_DARK_HULL);
-      // Low perimeter curbs (only 0.55m high so ship wings/camera clear easily)
-      placeArm(extHullParts, -15.6, 0.28, PLATFORM_CENTER_R, 0.8, 0.55, 32, COLOR_ARM_STEEL);
-      placeArm(extHullParts, 15.6, 0.28, PLATFORM_CENTER_R, 0.8, 0.55, 32, COLOR_ARM_STEEL);
-      placeArm(extHullParts, 0, 0.28, 125.6, 32, 0.55, 0.8, COLOR_ARM_STEEL);
-      // Inner airlock bulkhead facade facing platform (with 4.4m wide doorway)
-      placeArm(extHullParts, -9.2, 2.4, 94.0, 14.0, 4.8, 1.6, COLOR_DARK_HULL);
-      placeArm(extHullParts, 9.2, 2.4, 94.0, 14.0, 4.8, 1.6, COLOR_DARK_HULL);
-      placeArm(extHullParts, 0, 4.2, 94.0, 5.6, 1.6, 1.6, COLOR_DARK_HULL);
-      // Airlock entrance violet arch
-      placeArm(extAccentParts, -2.5, 2.0, 94.85, 0.7, 4.0, 0.7, COLOR_VIOLET);
-      placeArm(extAccentParts, 2.5, 2.0, 94.85, 0.7, 4.0, 0.7, COLOR_VIOLET);
-      placeArm(extAccentParts, 0, 4.1, 94.85, 5.7, 0.7, 0.7, COLOR_TURQUOISE);
-
-      // Outer structural tip bumper / docking fins (r = 128 .. 148 -> ~296m tip-to-tip!)
-      placeArm(extAccentParts, -11.5, -1.0, 134, 3.6, 2.4, 18, COLOR_VIOLET);
-      placeArm(extAccentParts, 11.5, -1.0, 134, 3.6, 2.4, 18, COLOR_VIOLET);
-      placeArm(extHullParts, 0, -2.2, 136, 18, 2.0, 12, COLOR_DARK_HULL);
-      placeArm(extHullParts, 0, -1.2, 144, 6.0, 1.8, 8.0, COLOR_ARM_STEEL);
-      // Outer tip antennae & beacon
-      placeArm(extHullParts, -11.5, 2.5, 142, 0.45, 5.5, 0.45, COLOR_ARM_STEEL);
-      placeArm(extHullParts, 11.5, 2.5, 142, 0.45, 5.5, 0.45, COLOR_ARM_STEEL);
-      placeArm(extEmissiveParts, -11.5, 5.4, 142, 0.9, 0.9, 0.9, COLOR_AMBER);
-      placeArm(extEmissiveParts, 11.5, 5.4, 142, 0.9, 0.9, 0.9, COLOR_AMBER);
-      placeArm(extEmissiveParts, 0, -0.1, 148, 2.2, 0.9, 1.0, COLOR_CYAN);
-
-      // Low light tower at outer corner of platform (height 6.2m, clear of pad center)
-      placeArm(extHullParts, 14.2, 3.1, 124.2, 1.2, 6.2, 1.2, COLOR_ARM_STEEL);
-      placeArm(extAccentParts, 14.2, 5.6, 124.2, 1.8, 0.8, 1.8, COLOR_TURQUOISE);
-      placeArm(extEmissiveParts, 14.2, 6.4, 124.2, 1.2, 0.9, 1.2, COLOR_AMBER);
-
-      // Amber edge light strips around platform borders
-      placeArm(extEmissiveParts, -15.0, 0.04, PLATFORM_CENTER_R, 0.4, 0.08, 28, COLOR_AMBER);
-      placeArm(extEmissiveParts, 15.0, 0.04, PLATFORM_CENTER_R, 0.4, 0.08, 28, COLOR_AMBER);
-      placeArm(extEmissiveParts, 0, 0.04, 124.8, 28, 0.08, 0.4, COLOR_AMBER);
-      placeArm(extEmissiveParts, 0, 0.04, 96.2, 24, 0.08, 0.4, COLOR_AMBER);
-
-      // 3 Emissive Landing Guide Lights on each platform
-      placeArm(extEmissiveParts, -5.5, 0.05, 104, 1.0, 0.1, 4.5, COLOR_CYAN);
-      placeArm(extEmissiveParts, 5.5, 0.05, 104, 1.0, 0.1, 4.5, COLOR_CYAN);
-      placeArm(extEmissiveParts, 0, 0.05, 118, 5.5, 0.1, 0.9, COLOR_AMBER);
-
-      // Emissive Platform Number (1..4) drawn on the deck
-      const padCenterX = fx * (PLATFORM_CENTER_R - 1.5);
-      const padCenterZ = fz * (PLATFORM_CENTER_R - 1.5);
-      addDigitSegments(
-        extEmissiveParts,
-        (k + 1) as 1 | 2 | 3 | 4,
-        padCenterX,
-        0.04,
-        padCenterZ,
-        a,
-        1.5,
-        COLOR_WARM_TRIM,
-      );
-
-      // Airlock entrance glowing side beacons
-      placeArm(extEmissiveParts, -2.5, 2.0, 95.25, 0.25, 3.2, 0.25, COLOR_CYAN);
-      placeArm(extEmissiveParts, 2.5, 2.0, 95.25, 0.25, 3.2, 0.25, COLOR_CYAN);
-
-      // Simplified platform service terminal kiosk box (at u = -6.0, r = 96.4)
-      placeArm(extHullParts, -6.0, 0.65, 96.4, 1.5, 1.3, 1.0, COLOR_COUNTER);
-      placeArm(extAccentParts, -6.0, 1.35, 96.4, 1.7, 0.16, 1.15, COLOR_TURQUOISE);
-      placeArm(extEmissiveParts, -6.0, 1.15, 97.0, 1.0, 0.42, 0.08, COLOR_CYAN);
-      placeArm(extEmissiveParts, -6.0, 2.25, 96.0, 1.4, 0.35, 0.12, COLOR_AMBER);
     }
 
-    const addExtMesh = (
+    const countGeoTris = (geo: THREE.BufferGeometry): number => {
+      const idx = geo.getIndex();
+      if (idx) return Math.round(idx.count / 3);
+      const pos = geo.getAttribute('position');
+      return pos ? Math.round(pos.count / 3) : 0;
+    };
+
+    const addMesh = (
       parts: ColoredPart[],
       mat: THREE.Material,
       parent: THREE.Group,
+      isLod = false,
+      rayBucket?: THREE.Mesh[],
     ): THREE.Mesh => {
-      const m = new THREE.Mesh(trackGeo(mergeColoredParts(parts)), mat);
+      const merged = trackGeo(mergeColoredParts(parts));
+      const m = new THREE.Mesh(merged, mat);
       m.castShadow = false;
       m.receiveShadow = false;
       parent.add(m);
+      const tris = countGeoTris(merged);
+      this.totalTrisCount += tris;
+      if (!isLod) {
+        this.nearDrawCallsCount++;
+        this.nearTrisCount += tris;
+      }
+      if (rayBucket) rayBucket.push(m);
       return m;
     };
 
-    addExtMesh(extHullParts, extHullMat, this.extDetailGroup);
-    addExtMesh(extAccentParts, extAccentMat, this.extDetailGroup);
-    addExtMesh(extSolarParts, extSolarMat, this.extDetailGroup);
-    addExtMesh(extEmissiveParts, emissiveMat, this.extDetailGroup);
+    addMesh(extHullParts, extHullMat, this.extDetailGroup, false, this.extRayMeshes);
+    addMesh(extAccentParts, extAccentMat, this.extDetailGroup, false, this.extRayMeshes);
+    addMesh(extSolarParts, extSolarMat, this.extDetailGroup, false, this.extRayMeshes);
+    addMesh(extEmissiveParts, emissiveMat, this.extDetailGroup, false, this.extRayMeshes);
 
-    // 2 Slowly rotating decorative pieces (non-walkable, above & below core)
-    const spinnerTopParts: ColoredPart[] = [
-      { geo: makeBox(38, 1.4, 2.6, 0, 0, 0), color: COLOR_TURQUOISE },
-      { geo: makeBox(2.6, 1.4, 38, 0, 0, 0), color: COLOR_VIOLET },
-      { geo: makeBox(3.0, 2.4, 3.0, -19, 0.4, 0), color: COLOR_AMBER },
-      { geo: makeBox(3.0, 2.4, 3.0, 19, 0.4, 0), color: COLOR_AMBER },
-    ];
-    this.extSpinnerTopMesh = addExtMesh(
+    this.extSpinnerTopMesh = addMesh(
       spinnerTopParts,
       extAccentMat,
       this.extDetailGroup,
+      false,
     );
-    this.extSpinnerTopMesh.position.set(0, 32.0, 0);
+    this.extSpinnerTopMesh.position.set(0, STATION_SPINNER_TOP_Y, 0);
 
-    const spinnerBotParts: ColoredPart[] = [
-      { geo: makeBox(48, 1.6, 3.0, 0, 0, 0), color: COLOR_VIOLET },
-      { geo: makeBox(3.0, 1.6, 48, 0, 0, 0), color: COLOR_TURQUOISE },
-      { geo: makeCyl(6, 6, 2.2, 8, 0, 0, 0), color: COLOR_AMBER },
-    ];
-    this.extSpinnerBottomMesh = addExtMesh(
+    this.extSpinnerBottomMesh = addMesh(
       spinnerBotParts,
       extAccentMat,
       this.extDetailGroup,
+      false,
     );
-    this.extSpinnerBottomMesh.position.set(0, -27.5, 0);
+    this.extSpinnerBottomMesh.position.set(0, STATION_SPINNER_BOTTOM_Y, 0);
 
-    // =======================================================================
-    // 2. SIMPLIFIED EXTERIOR LOD (> 600 m .. 1500 m) — 2 draw calls
-    // =======================================================================
-    const lodHullParts: ColoredPart[] = [
-      { geo: makeCyl(55, 51, 36, 10, 0, 3, 0), color: COLOR_DARK_HULL },
-    ];
-    const lodEmissiveParts: ColoredPart[] = [
-      { geo: makeCyl(56, 56, 3.0, 10, 0, 5.4, 0), color: COLOR_AMBER },
-    ];
+    addMesh(lodHullParts, extHullMat, this.lodExteriorGroup, true);
+    addMesh(lodEmissiveParts, emissiveMat, this.lodExteriorGroup, true);
+
+    addMesh(coreShellParts, intShellMat, this.coreHallGroup, false, this.intRayMeshes);
+    addMesh(coreEmissiveParts, emissiveMat, this.interiorGroup, false, this.intRayMeshes);
+
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
-      const fx = Math.sin(a);
-      const fz = Math.cos(a);
-      lodHullParts.push({
-        geo: makeBox(12, 5, 92, fx * 98, -0.5, fz * 98, 0, a, 0),
-        color: COLOR_ARM_STEEL,
-      });
-      lodHullParts.push({
-        geo: makeBox(32, 3, 32, fx * PLATFORM_CENTER_R, -1.2, fz * PLATFORM_CENTER_R, 0, a, 0),
-        color: COLOR_DECK,
-      });
-      lodHullParts.push({
-        geo: makeBox(56, 1.0, 10, fx * 72, 1.5, fz * 72, 0, a, 0),
-        color: COLOR_SOLAR_CELL,
-      });
-      lodEmissiveParts.push({
-        geo: makeBox(6, 1.4, 6, fx * 140, 2.0, fz * 140, 0, a, 0),
-        color: COLOR_CYAN,
-      });
+      const armMesh = addMesh(
+        armShellParts[k],
+        intShellMat,
+        this.interiorGroup,
+        false,
+        this.intRayMeshes,
+      );
+      this.armCorridorMeshes.push(armMesh);
     }
-    addExtMesh(lodHullParts, extHullMat, this.lodExteriorGroup);
-    addExtMesh(lodEmissiveParts, emissiveMat, this.lodExteriorGroup);
 
     // =======================================================================
-    // 3. UNIFIED INTERIOR LAYOUT DATA (meshes + character OBB colliders!)
+    // 2. KIOSK ANCHORS, NPCs & DYNAMIC SLIDING DOOR COLLIDERS
     // =======================================================================
-    const interiorBoxes: InteriorBoxDef[] = [];
+    const COLOR_ARM_STEEL = 0x2d3852;
+    const COLOR_TURQUOISE = 0x0d9488;
+    const COLOR_BRIGHT_TEAL = 0x14b8a6;
+    const COLOR_AMBER = 0xf59e0b;
+    const COLOR_CYAN = 0x38bdf8;
 
-    // 3A. Core Floor & Ceiling (wide octagonal slabs covering r <= 40m)
-    interiorBoxes.push(
-      {
-        id: 'core-floor-a',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_FLOOR,
-        cx: 0,
-        cy: -0.4,
-        cz: 0,
-        sx: 80,
-        sy: 0.8,
-        sz: 80,
-        collideChar: true,
-      },
-      // Central low decorative hexagonal dais (steppable/collideable, r ~ 2.4m)
-      {
-        id: 'core-center-dais',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_PILLAR,
-        cx: 0,
-        cy: 0.25,
-        cz: 0,
-        sx: 4.4,
-        sy: 0.5,
-        sz: 4.4,
-        ry: Math.PI / 4,
-        collideChar: true,
-      },
-      {
-        id: 'core-center-glow',
-        zone: 'core',
-        matGroup: 'emissive',
-        color: COLOR_CYAN,
-        cx: 0,
-        cy: 0.52,
-        cz: 0,
-        sx: 2.2,
-        sy: 0.08,
-        sz: 2.2,
-        ry: Math.PI / 4,
-        collideChar: false,
-      },
-      // Atrium high ceiling (y = 10m, r ~ 22m)
-      {
-        id: 'core-atrium-ceil',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_CEIL,
-        cx: 0,
-        cy: 10.3,
-        cz: 0,
-        sx: 46,
-        sy: 0.6,
-        sz: 46,
-        collideChar: false,
-      },
-      // Concourse ring lower ceiling (y = 6.4m)
-      {
-        id: 'core-ring-ceil-n',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_CEIL,
-        cx: 0,
-        cy: 6.7,
-        cz: 30,
-        sx: 78,
-        sy: 0.6,
-        sz: 18,
-        collideChar: false,
-      },
-      {
-        id: 'core-ring-ceil-s',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_CEIL,
-        cx: 0,
-        cy: 6.7,
-        cz: -30,
-        sx: 78,
-        sy: 0.6,
-        sz: 18,
-        collideChar: false,
-      },
-      {
-        id: 'core-ring-ceil-e',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_CEIL,
-        cx: 30,
-        cy: 6.7,
-        cz: 0,
-        sx: 18,
-        sy: 0.6,
-        sz: 44,
-        collideChar: false,
-      },
-      {
-        id: 'core-ring-ceil-w',
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_CEIL,
-        cx: -30,
-        cy: 6.7,
-        cz: 0,
-        sx: 18,
-        sy: 0.6,
-        sz: 44,
-        collideChar: false,
-      },
-    );
-
-    // Atrium/Concourse ring glowing ceiling bands & guide strip on floor
-    for (let i = 0; i < 8; i++) {
-      const a = (i / 8) * Math.PI * 2 + Math.PI / 8;
-      const sx = Math.sin(a);
-      const cz = Math.cos(a);
-      // 8 Atrium border pillars at r = 21.5m
-      interiorBoxes.push({
-        id: `atrium-pillar-${i}`,
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_PILLAR,
-        cx: sx * 21.5,
-        cy: 5.0,
-        cz: cz * 21.5,
-        sx: 1.5,
-        sy: 10.0,
-        sz: 1.5,
-        ry: a,
-        collideChar: true,
-      });
-      interiorBoxes.push({
-        id: `atrium-pillar-glow-${i}`,
-        zone: 'core',
-        matGroup: 'emissive',
-        color: i % 2 === 0 ? COLOR_AMBER : COLOR_CYAN,
-        cx: sx * 20.65,
-        cy: 3.4,
-        cz: cz * 20.65,
-        sx: 0.22,
-        sy: 5.0,
-        sz: 0.22,
-        ry: a,
-        collideChar: false,
-      });
-    }
-
-    // 16-sided Outer Core Concourse Perimeter Wall at r = 30.8m (leaving 4 cardinal corridor portals open!)
-    for (let i = 0; i < 16; i++) {
-      const deg = i * 22.5;
-      // Cardinal portals at 0, 90, 180, 270 deg are left open!
-      if (deg === 0 || deg === 90 || deg === 180 || deg === 270) continue;
-      // Kiosk alcoves at 22.5/45, 67.5, 135, 225, 315 sit slightly recessed at r = 36m
-      const isAlcoveWall =
-        i === 1 || i === 3 || i === 6 || i === 10 || i === 14;
-      const wallR = isAlcoveWall ? 36.8 : 30.8;
-      const rad = THREE.MathUtils.degToRad(deg);
-      const segW = isAlcoveWall ? 16.0 : 13.4;
-      interiorBoxes.push({
-        id: `core-wall-${i}`,
-        zone: 'core',
-        matGroup: 'shell',
-        color: COLOR_INT_WALL,
-        cx: Math.sin(rad) * wallR,
-        cy: 3.3,
-        cz: Math.cos(rad) * wallR,
-        sx: segW,
-        sy: 6.6,
-        sz: 1.2,
-        ry: rad,
-        collideChar: true,
-      });
-      interiorBoxes.push({
-        id: `core-wall-trim-${i}`,
-        zone: 'core',
-        matGroup: 'emissive',
-        color: isAlcoveWall ? COLOR_TURQUOISE : COLOR_AMBER,
-        cx: Math.sin(rad) * (wallR - 0.65),
-        cy: 3.8,
-        cz: Math.cos(rad) * (wallR - 0.65),
-        sx: segW * 0.72,
-        sy: 0.16,
-        sz: 0.1,
-        ry: rad,
-        collideChar: false,
-      });
-    }
-
-    // 5 Kiosk Alcoves along Concourse Ring
     const kioskSpecs: ReadonlyArray<{
       id: StationKioskId;
       label: string;
@@ -908,70 +789,15 @@ export class SpaceStationManager {
       const rz = -Math.sin(rad);
 
       if (spec.isLounge) {
-        // Lounge: 3 benches arranged in U-shape + glowing table + 3 conversing alien NPCs
-        const benchOffsets = [
-          { u: -3.2, r: spec.counterR - 0.5, yaw: rad + 0.5 },
-          { u: 3.2, r: spec.counterR - 0.5, yaw: rad - 0.5 },
-          { u: 0, r: spec.counterR + 1.8, yaw: rad },
-        ];
-        for (let b = 0; b < benchOffsets.length; b++) {
-          const bo = benchOffsets[b];
-          interiorBoxes.push({
-            id: `lounge-bench-${b}`,
-            zone: 'core',
-            matGroup: 'shell',
-            color: COLOR_BENCH,
-            cx: rx * bo.u + fx * bo.r,
-            cy: 0.28,
-            cz: rz * bo.u + fz * bo.r,
-            sx: 2.6,
-            sy: 0.56,
-            sz: 0.85,
-            ry: bo.yaw,
-            collideChar: true,
-          });
-        }
-        // Central lounge holo-table
-        interiorBoxes.push({
-          id: 'lounge-table',
-          zone: 'core',
-          matGroup: 'shell',
-          color: COLOR_COUNTER,
-          cx: fx * (spec.counterR - 0.2),
-          cy: 0.42,
-          cz: fz * (spec.counterR - 0.2),
-          sx: 1.6,
-          sy: 0.84,
-          sz: 1.6,
-          ry: rad,
-          collideChar: true,
-        });
-        // Signboard on back wall
-        interiorBoxes.push({
-          id: 'kiosk-sign-lounge',
-          zone: 'core',
-          matGroup: 'emissive',
-          color: spec.holoColor,
-          cx: fx * 35.8,
-          cy: 3.1,
-          cz: fz * 35.8,
-          sx: 4.8,
-          sy: 0.65,
-          sz: 0.14,
-          ry: rad,
-          collideChar: false,
-        });
-
-        const anchorPos = new THREE.Vector3(
-          fx * (spec.counterR - 1.6),
-          1.0,
-          fz * (spec.counterR - 1.6),
-        );
         this.kioskAnchors.push({
           id: 'lounge',
           label: spec.label,
           actionText: spec.actionText,
-          localPos: anchorPos,
+          localPos: new THREE.Vector3(
+            fx * (spec.counterR - 1.6),
+            1.0,
+            fz * (spec.counterR - 1.6),
+          ),
           hologramLocalPos: new THREE.Vector3(
             fx * (spec.counterR - 0.2),
             1.75,
@@ -981,7 +807,6 @@ export class SpaceStationManager {
           worldPos: new THREE.Vector3(),
         });
 
-        // 3 Conversing Alien NPCs in Lounge
         const loungeNpcPos = [
           { u: -1.6, r: spec.counterR - 0.9, yaw: rad + Math.PI * 0.75, phase: 0.4 },
           { u: 1.6, r: spec.counterR - 0.9, yaw: rad - Math.PI * 0.75, phase: 1.7 },
@@ -999,82 +824,33 @@ export class SpaceStationManager {
             worldPos: new THREE.Vector3(),
             isLounge: true,
           });
-          this.npcColliders.push({ x: nx, z: nz, radius: 0.52, height: 2.2 });
+          const npcCol = createCylCollider(
+            `station-npc-lounge-${ln}`,
+            `station-npc-lounge-${ln}`,
+            'interior-core',
+            'interior-core',
+            'char',
+            false,
+            nx,
+            nz,
+            0.52,
+            0,
+            2.2,
+            true,
+          );
+          this.dynamicColliders.push(npcCol);
+          this.layout.zoneMap['interior-core'].colliders.push(npcCol);
         }
       } else {
-        // Kiosk counter + side dividers + glowing sign board
-        interiorBoxes.push({
-          id: `kiosk-counter-${spec.id}`,
-          zone: 'core',
-          matGroup: 'shell',
-          color: COLOR_COUNTER,
-          cx: fx * spec.counterR,
-          cy: 0.56,
-          cz: fz * spec.counterR,
-          sx: 5.4,
-          sy: 1.12,
-          sz: 1.2,
-          ry: rad,
-          collideChar: true,
-        });
-        // Glowing counter trim
-        interiorBoxes.push({
-          id: `kiosk-trim-${spec.id}`,
-          zone: 'core',
-          matGroup: 'emissive',
-          color: spec.holoColor,
-          cx: fx * (spec.counterR - 0.62),
-          cy: 1.06,
-          cz: fz * (spec.counterR - 0.62),
-          sx: 5.2,
-          sy: 0.12,
-          sz: 0.08,
-          ry: rad,
-          collideChar: false,
-        });
-        // Luminous backplate sign above kiosk
-        interiorBoxes.push({
-          id: `kiosk-sign-${spec.id}`,
-          zone: 'core',
-          matGroup: 'emissive',
-          color: spec.holoColor,
-          cx: fx * 35.8,
-          cy: 3.1,
-          cz: fz * 35.8,
-          sx: 4.4,
-          sy: 0.65,
-          sz: 0.14,
-          ry: rad,
-          collideChar: false,
-        });
-        // Side alcove pillars framing the kiosk
-        for (const side of [-1, 1]) {
-          interiorBoxes.push({
-            id: `kiosk-pillar-${spec.id}-${side}`,
-            zone: 'core',
-            matGroup: 'shell',
-            color: COLOR_INT_PILLAR,
-            cx: rx * (side * 3.5) + fx * 33.2,
-            cy: 3.2,
-            cz: rz * (side * 3.5) + fz * 33.2,
-            sx: 1.0,
-            sy: 6.4,
-            sz: 4.2,
-            ry: rad,
-            collideChar: true,
-          });
-        }
-
-        const interactLocal = new THREE.Vector3(
-          fx * (spec.counterR - 1.55),
-          1.0,
-          fz * (spec.counterR - 1.55),
-        );
         this.kioskAnchors.push({
           id: spec.id,
           label: spec.label,
           actionText: spec.actionText,
-          localPos: interactLocal,
+          localPos: new THREE.Vector3(
+            fx * (spec.counterR - 1.55),
+            1.0,
+            fz * (spec.counterR - 1.55),
+          ),
           hologramLocalPos: new THREE.Vector3(
             fx * spec.counterR,
             1.95,
@@ -1084,116 +860,86 @@ export class SpaceStationManager {
           worldPos: new THREE.Vector3(),
         });
 
-        // Merchant NPC at Kiosk 1 & Dispatcher NPC at Kiosk 3 (total = 5 NPCs across station!)
         if (spec.id === 'merchant' || spec.id === 'dispatch') {
           const nx = fx * (spec.counterR + 1.35);
           const nz = fz * (spec.counterR + 1.35);
           this.npcs.push({
             localPos: new THREE.Vector3(nx, 0, nz),
-            yaw: rad + Math.PI, // face inward toward player
+            yaw: rad + Math.PI,
             phase: spec.id === 'merchant' ? 0.0 : 2.1,
             scaleY: spec.id === 'merchant' ? 1.04 : 1.0,
             worldPos: new THREE.Vector3(),
             isLounge: false,
           });
-          this.npcColliders.push({ x: nx, z: nz, radius: 0.52, height: 2.3 });
+          const npcCol = createCylCollider(
+            `station-npc-${spec.id}`,
+            `station-npc-${spec.id}`,
+            'interior-core',
+            'interior-core',
+            'char',
+            false,
+            nx,
+            nz,
+            0.52,
+            0,
+            2.3,
+            true,
+          );
+          this.dynamicColliders.push(npcCol);
+          this.layout.zoneMap['interior-core'].colliders.push(npcCol);
         }
       }
     }
 
-    // 3B. 4 Radial Arm Corridors (r = 30 .. 94) + Airlock Bulkhead + Platform Service Anchors
+    recomputeZoneBounds(this.layout.zoneMap['interior-core']);
+
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
+      const a = STATION_ARM_ANGLES[k];
       const fx = Math.sin(a);
       const fz = Math.cos(a);
       const rx = Math.cos(a);
       const rz = -Math.sin(a);
-      const zoneName = `arm${k}` as 'arm0' | 'arm1' | 'arm2' | 'arm3';
+      const padMod = `pad${k}` as 'pad0' | 'pad1' | 'pad2' | 'pad3';
+      const padZone = padMod as StationZoneId;
 
-      const pushArmBox = (
-        id: string,
-        matGroup: 'shell' | 'emissive',
-        color: number,
-        u: number,
-        y: number,
-        r: number,
-        w: number,
-        h: number,
-        d: number,
-        collideChar: boolean,
-      ) => {
-        interiorBoxes.push({
-          id: `${zoneName}-${id}`,
-          zone: zoneName,
-          matGroup,
-          color,
-          cx: rx * u + fx * r,
-          cy: y,
-          cz: rz * u + fz * r,
-          sx: w,
-          sy: h,
-          sz: d,
-          ry: a,
-          collideChar,
-        });
-      };
-
-      // Corridor floor (r = 30 .. 95)
-      pushArmBox('floor', 'shell', COLOR_INT_FLOOR, 0, -0.4, 62.5, 7.6, 0.8, 65, true);
-      // Corridor ceiling (y = 4.55)
-      pushArmBox('ceil', 'shell', COLOR_INT_CEIL, 0, 4.75, 62.5, 7.6, 0.6, 65, true);
-      // Corridor side walls (x_local = +-3.3, r = 30 .. 94)
-      pushArmBox('wall-l', 'shell', COLOR_INT_WALL, -3.4, 2.25, 62.0, 0.8, 4.5, 64, true);
-      pushArmBox('wall-r', 'shell', COLOR_INT_WALL, 3.4, 2.25, 62.0, 0.8, 4.5, 64, true);
-      // Corridor rib pillars every 16m
-      for (const rr of [46, 62, 78]) {
-        pushArmBox(`rib-l-${rr}`, 'shell', COLOR_INT_PILLAR, -2.85, 2.2, rr, 0.5, 4.4, 0.7, true);
-        pushArmBox(`rib-r-${rr}`, 'shell', COLOR_INT_PILLAR, 2.85, 2.2, rr, 0.5, 4.4, 0.7, true);
-      }
-      // Glowing floor guide strips & ceiling strips in corridor
-      pushArmBox('guide-l', 'emissive', COLOR_CYAN, -1.7, 0.02, 62.0, 0.18, 0.04, 60, false);
-      pushArmBox('guide-r', 'emissive', COLOR_CYAN, 1.7, 0.02, 62.0, 0.18, 0.04, 60, false);
-      pushArmBox('ceil-glow', 'emissive', COLOR_WARM_TRIM, 0, 4.42, 62.0, 1.2, 0.08, 56, false);
-
-      // Airlock doorway frame colliders at r = 94 (leaving 4.4m center doorway open)
-      pushArmBox('airlock-l', 'shell', COLOR_INT_WALL, -10.0, 2.4, AIRLOCK_R, 15.6, 4.8, 1.6, true);
-      pushArmBox('airlock-r', 'shell', COLOR_INT_WALL, 10.0, 2.4, AIRLOCK_R, 15.6, 4.8, 1.6, true);
-      pushArmBox('airlock-top', 'shell', COLOR_INT_WALL, 0, 4.2, AIRLOCK_R, 5.2, 1.2, 1.6, true);
-
-      // Platform open floor collider + perimeter guard curbs + light tower + service terminal collider
-      pushArmBox('pad-floor', 'shell', COLOR_DECK, 0, -1.25, PLATFORM_CENTER_R, 32.4, 2.5, 32.4, true);
-      pushArmBox('pad-curb-l', 'shell', COLOR_ARM_STEEL, -15.6, 0.28, PLATFORM_CENTER_R, 0.8, 0.55, 32, true);
-      pushArmBox('pad-curb-r', 'shell', COLOR_ARM_STEEL, 15.6, 0.28, PLATFORM_CENTER_R, 0.8, 0.55, 32, true);
-      pushArmBox('pad-curb-tip', 'shell', COLOR_ARM_STEEL, 0, 0.28, 125.6, 32, 0.55, 0.8, true);
-      pushArmBox('pad-tower', 'shell', COLOR_ARM_STEEL, 14.2, 3.1, 124.2, 1.2, 6.2, 1.2, true);
-      pushArmBox('pad-svc-kiosk', 'shell', COLOR_COUNTER, -6.0, 0.65, 96.4, 1.5, 1.3, 1.0, true);
-
-      // Dynamic sliding airlock door OBB colliders (world-synced in station-local space)
-      const doorLeftCol = createObbCollider(
+      const doorLeftCol = createBoxCollider(
         `station-door-l-${k}`,
-        rx * -1.15 + fx * AIRLOCK_R,
+        `station-door-l-${k}`,
+        padMod,
+        padZone,
+        'both',
+        false,
+        rx * -1.15 + fx * STATION_AIRLOCK_R,
         1.8,
-        rz * -1.15 + fz * AIRLOCK_R,
+        rz * -1.15 + fz * STATION_AIRLOCK_R,
         2.3,
         3.6,
         0.5,
         a,
+        true,
       );
-      const doorRightCol = createObbCollider(
+      const doorRightCol = createBoxCollider(
         `station-door-r-${k}`,
-        rx * 1.15 + fx * AIRLOCK_R,
+        `station-door-r-${k}`,
+        padMod,
+        padZone,
+        'both',
+        false,
+        rx * 1.15 + fx * STATION_AIRLOCK_R,
         1.8,
-        rz * 1.15 + fz * AIRLOCK_R,
+        rz * 1.15 + fz * STATION_AIRLOCK_R,
         2.3,
         3.6,
         0.5,
         a,
+        true,
       );
       this.doorLeftCols.push(doorLeftCol);
       this.doorRightCols.push(doorRightCol);
-      this.colliders.push(doorLeftCol, doorRightCol);
+      this.dynamicColliders.push(doorLeftCol, doorRightCol);
+      this.layout.zoneMap[padZone].colliders.push(doorLeftCol, doorRightCol);
+      recomputeZoneBounds(this.layout.zoneMap[padZone]);
 
-      // Platform simplified service terminal interact anchor
       this.kioskAnchors.push({
         id: 'service',
         label: `Posto de Serviço (Plat. ${k + 1})`,
@@ -1213,73 +959,16 @@ export class SpaceStationManager {
       });
     }
 
-    // Build interior meshes & OBB colliders from the single layout data list!
-    const coreShellParts: ColoredPart[] = [];
-    const coreEmissiveParts: ColoredPart[] = [];
-    const armShellParts: ColoredPart[][] = [[], [], [], []];
-
-    for (let i = 0; i < interiorBoxes.length; i++) {
-      const b = interiorBoxes[i];
-      if (b.collideChar) {
-        this.colliders.push(
-          createObbCollider(b.id, b.cx, b.cy, b.cz, b.sx, b.sy, b.sz, b.ry ?? 0),
-        );
-      }
-      // Note: exterior platforms/airlock bulkheads already drawn by extHullParts!
-      // Skip duplicating exterior pad floor/curbs/tower in interior meshes.
-      if (
-        b.id.includes('pad-floor') ||
-        b.id.includes('pad-curb') ||
-        b.id.includes('pad-tower') ||
-        b.id.includes('pad-svc-kiosk') ||
-        b.id.includes('airlock-')
-      ) {
-        continue;
-      }
-
-      const part: ColoredPart = {
-        geo: makeBox(b.sx, b.sy, b.sz, b.cx, b.cy, b.cz, 0, b.ry ?? 0, 0),
-        color: b.color,
-      };
-      if (b.matGroup === 'emissive') {
-        coreEmissiveParts.push(part);
-      } else if (b.zone === 'core') {
-        coreShellParts.push(part);
-      } else {
-        const idx = b.zone === 'arm0' ? 0 : b.zone === 'arm1' ? 1 : b.zone === 'arm2' ? 2 : 3;
-        armShellParts[idx].push(part);
-      }
-    }
-
-    const coreShellMesh = new THREE.Mesh(
-      trackGeo(mergeColoredParts(coreShellParts)),
-      intShellMat,
-    );
-    coreShellMesh.castShadow = false;
-    coreShellMesh.receiveShadow = false;
-    this.coreHallGroup.add(coreShellMesh);
-
-    const coreEmissiveMesh = new THREE.Mesh(
-      trackGeo(mergeColoredParts(coreEmissiveParts)),
-      emissiveMat,
-    );
-    coreEmissiveMesh.castShadow = false;
-    coreEmissiveMesh.receiveShadow = false;
-    this.interiorGroup.add(coreEmissiveMesh);
-
-    for (let k = 0; k < 4; k++) {
-      const armMesh = new THREE.Mesh(
-        trackGeo(mergeColoredParts(armShellParts[k])),
-        intShellMat,
-      );
-      armMesh.castShadow = false;
-      armMesh.receiveShadow = false;
-      this.interiorGroup.add(armMesh);
-      this.armCorridorMeshes.push(armMesh);
+    this.allDebugColliders.push(...this.layout.colliders, ...this.dynamicColliders);
+    for (let i = 0; i < this.allDebugColliders.length; i++) {
+      const c = this.allDebugColliders[i];
+      if (c.kind === 'obb') this.colliderStats.obb++;
+      else if (c.kind === 'cyl') this.colliderStats.cyl++;
+      else this.colliderStats.sphere++;
     }
 
     // -----------------------------------------------------------------------
-    // 4. AIRLOCK DOORS (1 InstancedMesh, max 8 leaves across 4 airlocks)
+    // 3. AIRLOCK DOORS (1 InstancedMesh, max 8 leaves across 4 airlocks)
     // -----------------------------------------------------------------------
     const doorLeafGeo = trackGeo(
       mergeColoredParts([
@@ -1299,7 +988,7 @@ export class SpaceStationManager {
     this.interiorGroup.add(this.airlockDoorsInstanced);
 
     // -----------------------------------------------------------------------
-    // 5. KIOSK HOLOGRAM ICONS (1 InstancedMesh, max 9 billboarded icons)
+    // 4. KIOSK HOLOGRAM ICONS (1 InstancedMesh, max 9 billboarded icons)
     // -----------------------------------------------------------------------
     const holoGeo = trackGeo(
       mergeColoredParts([
@@ -1325,7 +1014,7 @@ export class SpaceStationManager {
     this.interiorGroup.add(this.hologramsInstanced);
 
     // -----------------------------------------------------------------------
-    // 6. ALIEN NPCs (2 InstancedMeshes total: 5 procedural tall 3-eyed 4-arm NPCs)
+    // 5. ALIEN NPCs (2 InstancedMeshes total: 5 procedural tall 3-eyed 4-arm NPCs)
     // -----------------------------------------------------------------------
     const COLOR_ALIEN_SKIN = 0x5eead4;
     const COLOR_ALIEN_ROBE = 0x6d28d9;
@@ -1340,7 +1029,6 @@ export class SpaceStationManager {
         { geo: makeCyl(0.11, 0.14, 0.22, 6, 0, 1.78, 0), color: COLOR_ALIEN_SKIN },
         { geo: makeSphere(0.22, 7, 5, 0, 2.04, 0.02, 0.85, 1.25, 0.95), color: COLOR_ALIEN_SKIN },
         { geo: makeBox(0.18, 0.22, 0.2, 0, 2.22, -0.05, 0.25), color: COLOR_ALIEN_DARK },
-        // 4 arms facing +Z in NPC local space
         { geo: makeCyl(0.06, 0.05, 0.44, 5, -0.42, 1.5, 0.14, -0.7, 0, 0.4), color: COLOR_ALIEN_SKIN },
         { geo: makeCyl(0.06, 0.05, 0.44, 5, 0.42, 1.5, 0.14, -0.7, 0, -0.4), color: COLOR_ALIEN_SKIN },
         { geo: makeCyl(0.05, 0.04, 0.4, 5, -0.34, 1.15, 0.18, -0.9, 0, 0.22), color: COLOR_ALIEN_ROBE },
@@ -1385,62 +1073,27 @@ export class SpaceStationManager {
     this.coreHallGroup.add(this.npcBodyInstanced);
     this.coreHallGroup.add(this.npcEyesInstanced);
 
-    // =======================================================================
-    // 7. SHIP STRUCTURAL COLLIDERS (Core + Arms + Platform under-slabs)
-    // =======================================================================
-    this.shipBlockingBoxes.push(
-      // Central 110m core hull cylinder approximated with cross + octagonal boxes
-      { id: 'ship-core-main', min: new THREE.Vector3(-42, -26, -42), max: new THREE.Vector3(42, 33, 42) },
-      { id: 'ship-core-x', min: new THREE.Vector3(-56, -18, -26), max: new THREE.Vector3(56, 25, 26) },
-      { id: 'ship-core-z', min: new THREE.Vector3(-26, -18, -56), max: new THREE.Vector3(26, 25, 56) },
+    const leakMarkerGeo = trackGeo(new THREE.SphereGeometry(0.28, 6, 4));
+    const leakMarkerMat = trackMat(
+      new THREE.MeshBasicMaterial({
+        color: 0xff2233,
+        fog: false,
+        depthTest: false,
+      }),
     );
-    for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
-      const fx = Math.sin(a);
-      const fz = Math.cos(a);
-      const rx = Math.cos(a);
-      const rz = -Math.sin(a);
-
-      // Arm skybridge corridor block (r = 54 .. 94.5)
-      this.shipBlockingBoxes.push(
-        createObbCollider(
-          `ship-arm-${k}`,
-          fx * 74,
-          1.2,
-          fz * 74,
-          10.2,
-          9.6,
-          41.0,
-          a,
-        ),
-      );
-      // Platform slab below y = 0 (open sky above!)
-      this.shipBlockingBoxes.push(
-        createObbCollider(
-          `ship-pad-${k}`,
-          fx * PLATFORM_CENTER_R,
-          -3.2,
-          fz * PLATFORM_CENTER_R,
-          32.5,
-          6.4,
-          32.5,
-          a,
-        ),
-      );
-      // Light tower at corner
-      this.shipBlockingBoxes.push(
-        createObbCollider(
-          `ship-tower-${k}`,
-          rx * 14.2 + fx * 124.2,
-          3.2,
-          rz * 14.2 + fz * 124.2,
-          1.8,
-          6.8,
-          1.8,
-          a,
-        ),
-      );
-    }
+    this.lightLeakMarkersInstanced = new THREE.InstancedMesh(
+      leakMarkerGeo,
+      leakMarkerMat,
+      64,
+    );
+    this.lightLeakMarkersInstanced.userData.perfTag = 'fx';
+    this.lightLeakMarkersInstanced.castShadow = false;
+    this.lightLeakMarkersInstanced.receiveShadow = false;
+    this.lightLeakMarkersInstanced.frustumCulled = false;
+    this.lightLeakMarkersInstanced.renderOrder = 3;
+    this.lightLeakMarkersInstanced.count = 0;
+    this.lightLeakMarkersInstanced.visible = false;
+    this.root.add(this.lightLeakMarkersInstanced);
 
     this.stateView = {
       center: this.center,
@@ -1449,7 +1102,7 @@ export class SpaceStationManager {
       up: this.up,
       right: this.right,
       back: this.back,
-      gravityRadius: STATION_GRAVITY_RADIUS,
+      gravityRadius: this.layout.bounds.gravityRadius,
       platformCentersWorld: this.platformCentersWorld,
       interiorVisible: false,
     };
@@ -1467,7 +1120,6 @@ export class SpaceStationManager {
     const R = planetParams.planetRadius;
     this.lastPlanetRadius = R;
 
-    // Moon center (R * 2.55, R * 0.45, 0) defines planet-moon axis
     _moonCenter.set(R * 2.55, R * 0.45, 0);
     _moonAxis.copy(_moonCenter).normalize();
 
@@ -1479,7 +1131,6 @@ export class SpaceStationManager {
     }
     _shipFwd.crossVectors(_landDir, _shipRight).normalize();
 
-    // Direction perpendicular to planet-moon axis and to local zenith so it sits near the horizon
     _tangA.crossVectors(_moonAxis, _landDir);
     if (_tangA.lengthSq() < 1e-4) {
       _tangA.crossVectors(_unitY, _moonAxis);
@@ -1489,7 +1140,6 @@ export class SpaceStationManager {
       _tangA.negate();
     }
 
-    // Tilted ~20 deg upward in the plane perpendicular to the planet-moon axis
     _tangB.crossVectors(_moonAxis, _tangA).normalize();
     if (_tangB.y < 0) {
       _tangB.negate();
@@ -1506,12 +1156,11 @@ export class SpaceStationManager {
     this.center.copy(_stationUp).multiplyScalar(stationR);
     this.up.copy(_stationUp);
 
-    if (import.meta.env.DEV && !this.placementCheckedInDev) {
+    if (import.meta.env?.DEV && !this.placementCheckedInDev) {
       this.placementCheckedInDev = true;
       const planetDist = this.center.length();
       const moonDist = this.center.distanceTo(_moonCenter);
       const axisDot = Math.abs(_stationUp.dot(_moonAxis));
-      // Check line of sight from starting spot (R * landDir) doesn't pass behind planet
       _tmpPos.copy(_landDir).multiplyScalar(R);
       _tmpScale.subVectors(this.center, _tmpPos);
       const aboveStartHorizon = _tmpScale.dot(_landDir) > 0;
@@ -1549,11 +1198,14 @@ export class SpaceStationManager {
     this.root.position.copy(this.center);
     this.root.quaternion.copy(this.quaternion);
 
-    // Sync world positions for platforms, kiosks, and NPCs
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
+      const a = STATION_ARM_ANGLES[k];
       this.platformCentersWorld[k]
-        .set(Math.sin(a) * PLATFORM_CENTER_R, 1.8, Math.cos(a) * PLATFORM_CENTER_R)
+        .set(
+          Math.sin(a) * STATION_PLATFORM_CENTER_R,
+          1.8,
+          Math.cos(a) * STATION_PLATFORM_CENTER_R,
+        )
         .applyQuaternion(this.quaternion)
         .add(this.center);
     }
@@ -1576,6 +1228,61 @@ export class SpaceStationManager {
     return this.stateView;
   }
 
+  public getBounds(): StationBoundsInfo {
+    return this.layout.bounds;
+  }
+
+  public getInteriorBounds(): StationInteriorBounds {
+    return this.layout.interiorBounds;
+  }
+
+  public isNearStation(worldPos: THREE.Vector3, extraRadius = 60): boolean {
+    const maxSph = this.layout.bounds.sphereRadius + extraRadius;
+    const dx = worldPos.x - this.center.x;
+    const dy = worldPos.y - this.center.y;
+    const dz = worldPos.z - this.center.z;
+    return dx * dx + dy * dy + dz * dz <= maxSph * maxSph;
+  }
+
+  /**
+   * Single-source interior check derived from StationLayout.interiorBounds.
+   * Pass hysteresis > 0 (+0.5) when already inside, or < 0 (-0.5) when outside.
+   */
+  public isInsideInteriorLocal(
+    lx: number,
+    ly: number,
+    lz: number,
+    hysteresis = 0,
+  ): boolean {
+    const ib = this.layout.interiorBounds;
+    const floorLimit = ib.floorMinY - (hysteresis > 0 ? 0.5 : 0.15);
+    if (ly < floorLimit) return false;
+
+    const rHoriz = Math.hypot(lx, lz);
+    if (rHoriz <= ib.coreOuterRadius + hysteresis) {
+      const inAtrium =
+        Math.abs(lx) <= ib.atriumHalfExtent + hysteresis &&
+        Math.abs(lz) <= ib.atriumHalfExtent + hysteresis;
+      const maxY = (inAtrium ? ib.atriumMaxY : ib.ringMaxY) + hysteresis;
+      return ly <= maxY;
+    }
+
+    if (rHoriz <= ib.corridorMaxR + hysteresis) {
+      const absX = Math.abs(lx);
+      const absZ = Math.abs(lz);
+      const along = absX >= absZ ? absX : absZ;
+      const lat = absX >= absZ ? absZ : absX;
+      return (
+        along >= ib.corridorMinR - 1.0 &&
+        along <= ib.corridorMaxR + hysteresis &&
+        lat <= ib.corridorHalfWidth + hysteresis &&
+        ly <= ib.corridorMaxY + hysteresis
+      );
+    }
+
+    return false;
+  }
+
   public worldToLocal(worldPos: THREE.Vector3, out: THREE.Vector3): THREE.Vector3 {
     return out.subVectors(worldPos, this.center).applyQuaternion(this.invQuaternion);
   }
@@ -1585,22 +1292,852 @@ export class SpaceStationManager {
   }
 
   public isInsideGravityZone(worldPos: THREE.Vector3): boolean {
+    const b = this.layout.bounds;
+    const dxW = worldPos.x - this.center.x;
+    const dyW = worldPos.y - this.center.y;
+    const dzW = worldPos.z - this.center.z;
+    const maxSph = b.sphereRadius + 10;
+    if (dxW * dxW + dyW * dyW + dzW * dzW > maxSph * maxSph) {
+      return false;
+    }
     this.worldToLocal(worldPos, _localPos);
     const radialDist = Math.hypot(_localPos.x, _localPos.z);
     return (
-      radialDist <= STATION_GRAVITY_RADIUS &&
-      _localPos.y >= STATION_GRAVITY_MIN_Y &&
-      _localPos.y <= STATION_GRAVITY_MAX_Y
+      radialDist <= b.gravityRadius &&
+      _localPos.y >= b.gravityMinY &&
+      _localPos.y <= b.gravityMaxY
     );
   }
 
   /**
-   * Returns 0..3 if local XZ sits over one of the 4 open 32m x 32m landing platforms,
-   * or -1 otherwise.
+   * Zero-alloc broadphase segment raycast for camera pull-in against station colliders.
+   * Returns hit fraction t in [0, 1] or > 1 if clear.
    */
+  public raycastCameraSegmentLocal(
+    ox: number,
+    oy: number,
+    oz: number,
+    ex: number,
+    ey: number,
+    ez: number,
+    interiorMode: boolean,
+    outNormal?: THREE.Vector3,
+  ): number {
+    const dx = ex - ox;
+    const dy = ey - oy;
+    const dz = ez - oz;
+    const mx = (ox + ex) * 0.5;
+    const my = (oy + ey) * 0.5;
+    const mz = (oz + ez) * 0.5;
+    const halfLen = Math.hypot(dx, dy, dz) * 0.5;
+    const segMinX = Math.min(ox, ex);
+    const segMaxX = Math.max(ox, ex);
+    const segMinY = Math.min(oy, ey);
+    const segMaxY = Math.max(oy, ey);
+    const segMinZ = Math.min(oz, ez);
+    const segMaxZ = Math.max(oz, ez);
+
+    let bestT = 2;
+    const zones = this.layout.zones;
+    for (let z = 0; z < zones.length; z++) {
+      const zb = zones[z];
+      const maxR = zb.radius + halfLen + 0.5;
+      const dzx = mx - zb.cx;
+      const dzy = my - zb.cy;
+      const dzz = mz - zb.cz;
+      if (dzx * dzx + dzy * dzy + dzz * dzz > maxR * maxR) continue;
+
+      const list = zb.colliders;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c.isNpc) continue;
+        if (interiorMode) {
+          if (c.collide === 'ship' || c.id.startsWith('core-ext-char-')) continue;
+        } else {
+          if (c.id.includes('-curb-')) continue;
+        }
+        if (
+          segMaxX < c.minX ||
+          segMinX > c.maxX ||
+          segMaxY < c.minY ||
+          segMinY > c.maxY ||
+          segMaxZ < c.minZ ||
+          segMinZ > c.maxZ
+        ) {
+          continue;
+        }
+        const t = raycastStationColliderSegment(ox, oy, oz, dx, dy, dz, c, _rayTmpNorm);
+        if (t < bestT) {
+          bestT = t;
+          _rayBestNorm[0] = _rayTmpNorm[0];
+          _rayBestNorm[1] = _rayTmpNorm[1];
+          _rayBestNorm[2] = _rayTmpNorm[2];
+        }
+      }
+    }
+
+    if (outNormal && bestT <= 1) {
+      outNormal.set(_rayBestNorm[0], _rayBestNorm[1], _rayBestNorm[2]);
+    }
+    return bestT;
+  }
+
+  /**
+   * Zero-alloc safety push-out so the camera never sits inside a solid station collider.
+   */
+  public pushPointOutLocal(
+    posLocal: THREE.Vector3,
+    margin: number,
+    interiorMode: boolean,
+  ): void {
+    const zones = this.layout.zones;
+    for (let pass = 0; pass < 2; pass++) {
+      let moved = false;
+      for (let z = 0; z < zones.length; z++) {
+        const zb = zones[z];
+        const maxR = zb.radius + margin + 0.5;
+        const dzx = posLocal.x - zb.cx;
+        const dzy = posLocal.y - zb.cy;
+        const dzz = posLocal.z - zb.cz;
+        if (dzx * dzx + dzy * dzy + dzz * dzz > maxR * maxR) continue;
+
+        const list = zb.colliders;
+        for (let i = 0; i < list.length; i++) {
+          const c = list[i];
+          if (c.isNpc) continue;
+          if (interiorMode) {
+            if (c.collide === 'ship' || c.id.startsWith('core-ext-char-')) continue;
+          }
+          if (
+            posLocal.x + margin < c.minX ||
+            posLocal.x - margin > c.maxX ||
+            posLocal.y + margin < c.minY ||
+            posLocal.y - margin > c.maxY ||
+            posLocal.z + margin < c.minZ ||
+            posLocal.z - margin > c.maxZ
+          ) {
+            continue;
+          }
+
+          if (c.kind === 'obb') {
+            const dx0 = posLocal.x - c.cx;
+            const dy0 = posLocal.y - c.cy;
+            const dz0 = posLocal.z - c.cz;
+            let lx = c.hasYaw ? dx0 * c.cosYaw - dz0 * c.sinYaw : dx0;
+            let ly = dy0;
+            let lz = c.hasYaw ? dx0 * c.sinYaw + dz0 * c.cosYaw : dz0;
+            const ehx = c.hx + margin;
+            const ehy = c.hy + margin;
+            const ehz = c.hz + margin;
+            if (Math.abs(lx) < ehx && Math.abs(ly) < ehy && Math.abs(lz) < ehz) {
+              const px = ehx - Math.abs(lx);
+              const py = ehy - Math.abs(ly);
+              const pz = ehz - Math.abs(lz);
+              if (px <= py && px <= pz) {
+                lx = lx >= 0 ? ehx : -ehx;
+              } else if (py <= pz) {
+                ly = ly >= 0 ? ehy : -ehy;
+              } else {
+                lz = lz >= 0 ? ehz : -ehz;
+              }
+              posLocal.x = c.cx + (c.hasYaw ? lx * c.cosYaw + lz * c.sinYaw : lx);
+              posLocal.y = c.cy + ly;
+              posLocal.z = c.cz + (c.hasYaw ? -lx * c.sinYaw + lz * c.cosYaw : lz);
+              moved = true;
+            }
+          } else if (c.kind === 'cyl') {
+            const rx = posLocal.x - c.cx;
+            const rz = posLocal.z - c.cz;
+            const rHoriz = Math.hypot(rx, rz);
+            const er = c.radius + margin;
+            const ey0 = c.y0 - margin;
+            const ey1 = c.y1 + margin;
+            if (rHoriz < er && posLocal.y > ey0 && posLocal.y < ey1) {
+              const penR = er - rHoriz;
+              const penBot = posLocal.y - ey0;
+              const penTop = ey1 - posLocal.y;
+              const penY = penBot < penTop ? penBot : penTop;
+              if (penR <= penY) {
+                const inv = rHoriz > 1e-5 ? er / rHoriz : 0;
+                if (inv > 0) {
+                  posLocal.x = c.cx + rx * inv;
+                  posLocal.z = c.cz + rz * inv;
+                } else {
+                  posLocal.x = c.cx + er;
+                }
+              } else if (penBot <= penTop) {
+                posLocal.y = ey0;
+              } else {
+                posLocal.y = ey1;
+              }
+              moved = true;
+            }
+          } else {
+            const rx = posLocal.x - c.cx;
+            const ry = posLocal.y - c.cy;
+            const rz = posLocal.z - c.cz;
+            const dist = Math.hypot(rx, ry, rz);
+            const er = c.radius + margin;
+            if (dist < er) {
+              if (dist > 1e-5) {
+                const s = er / dist;
+                posLocal.x = c.cx + rx * s;
+                posLocal.y = c.cy + ry * s;
+                posLocal.z = c.cz + rz * s;
+              } else {
+                posLocal.y = c.cy + er;
+              }
+              moved = true;
+            }
+          }
+        }
+      }
+      if (!moved) break;
+    }
+  }
+
+  /**
+   * Zero-alloc broadphase query for ship collision spheres against station-local colliders.
+   */
+  public queryShipColliders(
+    lx: number,
+    ly: number,
+    lz: number,
+    radius: number,
+    outList: StationCollider[],
+  ): number {
+    outList.length = 0;
+    const zones = this.layout.zones;
+    for (let z = 0; z < zones.length; z++) {
+      const zb = zones[z];
+      const dzx = lx - zb.cx;
+      const dzy = ly - zb.cy;
+      const dzz = lz - zb.cz;
+      const maxZoneR = zb.radius + radius;
+      if (dzx * dzx + dzy * dzy + dzz * dzz > maxZoneR * maxZoneR) continue;
+
+      const list = zb.colliders;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c.collide === 'char') continue;
+        if (
+          lx + radius < c.minX ||
+          lx - radius > c.maxX ||
+          ly + radius < c.minY ||
+          ly - radius > c.maxY ||
+          lz + radius < c.minZ ||
+          lz - radius > c.maxZ
+        ) {
+          continue;
+        }
+        outList.push(c);
+      }
+    }
+    return outList.length;
+  }
+
+  /**
+   * Zero-alloc broadphase query for character capsule against station-local colliders.
+   */
+  public queryCharColliders(
+    lx: number,
+    ly: number,
+    lz: number,
+    radius: number,
+    height: number,
+    outList: StationCollider[],
+  ): number {
+    outList.length = 0;
+    const centerY = ly + height * 0.5;
+    const querySphR = Math.max(radius, height * 0.5) + 0.5;
+    const charMinY = ly - 0.1;
+    const charMaxY = ly + height + 0.45;
+    const zones = this.layout.zones;
+
+    for (let z = 0; z < zones.length; z++) {
+      const zb = zones[z];
+      const dzx = lx - zb.cx;
+      const dzy = centerY - zb.cy;
+      const dzz = lz - zb.cz;
+      const maxZoneR = zb.radius + querySphR;
+      if (dzx * dzx + dzy * dzy + dzz * dzz > maxZoneR * maxZoneR) continue;
+
+      const list = zb.colliders;
+      for (let i = 0; i < list.length; i++) {
+        const c = list[i];
+        if (c.collide === 'ship') continue;
+        if (
+          lx + radius < c.minX ||
+          lx - radius > c.maxX ||
+          charMaxY < c.minY ||
+          charMinY > c.maxY ||
+          lz + radius < c.minZ ||
+          lz - radius > c.maxZ
+        ) {
+          continue;
+        }
+        outList.push(c);
+      }
+    }
+    return outList.length;
+  }
+
+  public beginCollisionStatsFrame(): void {
+    this.frameCollisionMs = 0;
+    this.frameShipTests = 0;
+    this.frameCharTests = 0;
+  }
+
+  public recordShipCollisionSample(ms: number, tests: number): void {
+    this.frameCollisionMs += ms;
+    this.frameShipTests += tests;
+  }
+
+  public recordCharCollisionSample(ms: number, tests: number): void {
+    this.frameCollisionMs += ms;
+    this.frameCharTests += tests;
+  }
+
+  public endCollisionStatsFrame(dt: number): void {
+    this.colliderStats.shipTests = this.frameShipTests;
+    this.colliderStats.charTests = this.frameCharTests;
+    const alpha = 1 - Math.exp(-dt * 4);
+    this.colliderStats.avgMs += (this.frameCollisionMs - this.colliderStats.avgMs) * alpha;
+    if (this.frameCollisionMs >= this.colliderStats.worstMs) {
+      this.colliderStats.worstMs = this.frameCollisionMs;
+      this.worstMsCooldown = 4.0;
+    } else {
+      this.worstMsCooldown -= dt;
+      if (this.worstMsCooldown <= 0) {
+        this.colliderStats.worstMs *= Math.exp(-dt * 1.5);
+      }
+    }
+  }
+
+  public getColliderStats(out: StationColliderStats): void {
+    out.obb = this.colliderStats.obb;
+    out.cyl = this.colliderStats.cyl;
+    out.sphere = this.colliderStats.sphere;
+    out.shipTests = this.colliderStats.shipTests;
+    out.charTests = this.colliderStats.charTests;
+    out.avgMs = this.colliderStats.avgMs;
+    out.worstMs = this.colliderStats.worstMs;
+  }
+
+  public setDebugCollidersVisible(visible: boolean): void {
+    this.debugWireVisible = visible;
+    if (visible && !this.debugWireLines) {
+      this.buildDebugWireframe();
+    }
+    if (this.debugWireLines) {
+      this.debugWireLines.visible = visible;
+      if (visible) {
+        this.updateDebugDoorWireframes();
+      }
+    }
+  }
+
+  private buildDebugWireframe(): void {
+    let totalVerts = 0;
+    for (let i = 0; i < this.allDebugColliders.length; i++) {
+      totalVerts += countColliderWireVertices(this.allDebugColliders[i]);
+    }
+    const positions = new Float32Array(totalVerts * 3);
+    const colors = new Float32Array(totalVerts * 3);
+    this.doorWireVertOffsets.length = 0;
+
+    let offset = 0;
+    for (let i = 0; i < this.allDebugColliders.length; i++) {
+      const c = this.allDebugColliders[i];
+      if (c.isDynamicDoor) {
+        this.doorWireVertOffsets.push(offset);
+      }
+      offset = writeColliderWireframe(positions, colors, offset, c);
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    const mat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      fog: false,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const lines = new THREE.LineSegments(geo, mat);
+    lines.userData.perfTag = 'fx';
+    lines.frustumCulled = false;
+    lines.renderOrder = 2;
+
+    this.debugWireGeo = geo;
+    this.debugWireMat = mat;
+    this.debugWireLines = lines;
+    this.root.add(lines);
+  }
+
+  private updateDebugDoorWireframes(): void {
+    if (!this.debugWireGeo || this.doorWireVertOffsets.length < 8) return;
+    const posAttr = this.debugWireGeo.getAttribute('position') as THREE.BufferAttribute;
+    const pos = posAttr.array as Float32Array;
+    for (let k = 0; k < 4; k++) {
+      writeObbWireVertices(pos, this.doorWireVertOffsets[k * 2], this.doorLeftCols[k]);
+      writeObbWireVertices(pos, this.doorWireVertOffsets[k * 2 + 1], this.doorRightCols[k]);
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  public runColliderAudit(): StationColliderAuditReport {
+    return auditStationColliders(this.layout, this.dynamicColliders);
+  }
+
+  public setLightLeakMarkersVisible(
+    visible: boolean,
+    points?: readonly StationLightLeakPoint[],
+  ): void {
+    if (!visible || !points || points.length === 0) {
+      this.lightLeakMarkersInstanced.count = 0;
+      this.lightLeakMarkersInstanced.visible = false;
+      return;
+    }
+    const maxCount = Math.min(points.length, 64);
+    _tmpQuat.identity();
+    _tmpScale.setScalar(1);
+    for (let i = 0; i < maxCount; i++) {
+      const lp = points[i].localPos;
+      _tmpPos.set(lp[0], lp[1], lp[2]);
+      _tmpMat.compose(_tmpPos, _tmpQuat, _tmpScale);
+      this.lightLeakMarkersInstanced.setMatrixAt(i, _tmpMat);
+    }
+    this.lightLeakMarkersInstanced.count = maxCount;
+    this.lightLeakMarkersInstanced.instanceMatrix.needsUpdate = true;
+    this.lightLeakMarkersInstanced.visible = true;
+  }
+
+  public scanLightLeaks(): StationLightLeakReport {
+    const TOTAL_RAYS = 600;
+    const savedRootVis = this.root.visible;
+    const savedExtVis = this.extDetailGroup.visible;
+    const savedLodVis = this.lodExteriorGroup.visible;
+    const savedIntVis = this.interiorGroup.visible;
+    const savedCoreVis = this.coreHallGroup.visible;
+    const savedArmVis = this.armCorridorMeshes.map((m) => m.visible);
+    const savedSides = this.scanMaterials.map((m) => m.side);
+
+    const allLeaks: StationLightLeakPoint[] = [];
+    let leakedRays = 0;
+    let interiorRays = 0;
+    let interiorLeakedRays = 0;
+    let excludedIntentionalRays = 0;
+    let excludedInteriorRays = 0;
+    const excludedIdSet = new Set<string>();
+
+    try {
+      this.root.visible = true;
+      this.extDetailGroup.visible = true;
+      this.lodExteriorGroup.visible = false;
+      this.interiorGroup.visible = true;
+      this.coreHallGroup.visible = true;
+      for (let k = 0; k < this.armCorridorMeshes.length; k++) {
+        this.armCorridorMeshes[k].visible = true;
+      }
+      for (let i = 0; i < this.scanMaterials.length; i++) {
+        this.scanMaterials[i].side = THREE.DoubleSide;
+      }
+      this.root.updateMatrixWorld(true);
+
+      const allRayMeshes = [...this.extRayMeshes, ...this.intRayMeshes];
+      const raycaster = new THREE.Raycaster();
+      const localOrigin = new THREE.Vector3();
+      const localDir = new THREE.Vector3();
+      const worldOrigin = new THREE.Vector3();
+      const worldDir = new THREE.Vector3();
+      const hitLocal = new THREE.Vector3();
+
+      let seed = 1337;
+      const rand = () => {
+        seed = (seed * 1664525 + 1013904223) >>> 0;
+        return seed / 4294967296;
+      };
+
+      const checkAirlockDoorway = (
+        ox: number,
+        oy: number,
+        oz: number,
+        dx: number,
+        dy: number,
+        dz: number,
+      ): string | null => {
+        for (let k = 0; k < 4; k++) {
+          const a = STATION_ARM_ANGLES[k];
+          const fx = Math.sin(a);
+          const fz = Math.cos(a);
+          const rx = Math.cos(a);
+          const rz = -Math.sin(a);
+          const dr = dx * fx + dz * fz;
+          if (Math.abs(dr) < 1e-4) continue;
+          const or = ox * fx + oz * fz;
+          const t = (STATION_AIRLOCK_R - or) / dr;
+          if (t <= 0) continue;
+          const hx = ox + dx * t;
+          const hy = oy + dy * t;
+          const hz = oz + dz * t;
+          const hu = hx * rx + hz * rz;
+          if (Math.abs(hu) <= 2.35 && hy >= -0.05 && hy <= 3.7) {
+            return `pad${k}-airlock-door`;
+          }
+        }
+        return null;
+      };
+
+      const alcoveAngles = [22.5, 67.5, 135, 225, 315];
+
+      for (let i = 0; i < TOTAL_RAYS; i++) {
+        let mod = 'interior-core';
+        if (i < 300) {
+          interiorRays++;
+          if (i < 90) {
+            const kind = i % 3;
+            if (kind === 0) {
+              const ang = rand() * Math.PI * 2;
+              const r = 16 + rand() * 5.5;
+              localOrigin.set(Math.sin(ang) * r, 7.0 + rand() * 2.5, Math.cos(ang) * r);
+            } else if (kind === 1) {
+              const deg = alcoveAngles[i % 5] + (rand() - 0.5) * 14;
+              const rad = (deg * Math.PI) / 180;
+              const r = 30.2 + rand() * 5.2;
+              localOrigin.set(Math.sin(rad) * r, 0.5 + rand() * 5.5, Math.cos(rad) * r);
+            } else {
+              const k = i % 4;
+              const a = STATION_ARM_ANGLES[k];
+              const u = (rand() - 0.5) * 5.6;
+              const r = 27 + rand() * 3.0;
+              localOrigin.set(
+                Math.cos(a) * u + Math.sin(a) * r,
+                0.5 + rand() * 5.5,
+                -Math.sin(a) * u + Math.cos(a) * r,
+              );
+            }
+          } else {
+            const ang = rand() * Math.PI * 2;
+            const r = Math.sqrt(rand()) * 29.5;
+            const maxY = r < 21.5 ? 9.6 : 6.0;
+            localOrigin.set(Math.sin(ang) * r, 0.4 + rand() * (maxY - 0.6), Math.cos(ang) * r);
+          }
+
+          const cosT = rand() * 2 - 1;
+          const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
+          const phi = rand() * Math.PI * 2;
+          localDir.set(sinT * Math.cos(phi), cosT, sinT * Math.sin(phi)).normalize();
+
+          this.localToWorld(localOrigin, worldOrigin);
+          worldDir.copy(localDir).applyQuaternion(this.quaternion).normalize();
+          raycaster.set(worldOrigin, worldDir);
+
+          const intHits = raycaster.intersectObjects(this.intRayMeshes, false);
+          const allHits = raycaster.intersectObjects(allRayMeshes, false);
+
+          let leaked = false;
+          let reason = '';
+          if (allHits.length === 0 || intHits.length === 0) {
+            leaked = true;
+            reason = allHits.length === 0 ? 'escapou ao infinito' : 'atravessou casca interior';
+          } else {
+            this.worldToLocal(intHits[0].point, hitLocal);
+            const pr = Math.hypot(hitLocal.x, hitLocal.z);
+            if (pr > 38.5) {
+              let inArm = false;
+              for (let k = 0; k < 4; k++) {
+                const a = STATION_ARM_ANGLES[k];
+                const uu = hitLocal.x * Math.cos(a) - hitLocal.z * Math.sin(a);
+                const rr = hitLocal.x * Math.sin(a) + hitLocal.z * Math.cos(a);
+                if (rr >= 29.5 && Math.abs(uu) <= 3.9 && hitLocal.y >= -0.8 && hitLocal.y <= 5.1) {
+                  inArm = true;
+                }
+              }
+              if (!inArm) {
+                leaked = true;
+                reason = 'escapou do núcleo interior';
+              }
+            }
+          }
+
+          if (leaked) {
+            const doorId = checkAirlockDoorway(
+              localOrigin.x,
+              localOrigin.y,
+              localOrigin.z,
+              localDir.x,
+              localDir.y,
+              localDir.z,
+            );
+            if (doorId) {
+              excludedIntentionalRays++;
+              excludedInteriorRays++;
+              excludedIdSet.add(doorId);
+            } else {
+              leakedRays++;
+              interiorLeakedRays++;
+              const exitX = localOrigin.x + localDir.x * 22;
+              const exitY = localOrigin.y + localDir.y * 22;
+              const exitZ = localOrigin.z + localDir.z * 22;
+              allLeaks.push({
+                module: mod,
+                localPos: [
+                  Number(exitX.toFixed(2)),
+                  Number(exitY.toFixed(2)),
+                  Number(exitZ.toFixed(2)),
+                ],
+                originPos: [
+                  Number(localOrigin.x.toFixed(2)),
+                  Number(localOrigin.y.toFixed(2)),
+                  Number(localOrigin.z.toFixed(2)),
+                ],
+                reason,
+              });
+            }
+          }
+        } else if (i < 460) {
+          interiorRays++;
+          const k = (i - 300) % 4;
+          mod = `interior-arm${k}`;
+          const a = STATION_ARM_ANGLES[k];
+          const r = 30.8 + rand() * 62.0;
+          const u = (rand() - 0.5) * 5.2;
+          const y = 0.4 + rand() * 3.8;
+          localOrigin.set(
+            Math.cos(a) * u + Math.sin(a) * r,
+            y,
+            -Math.sin(a) * u + Math.cos(a) * r,
+          );
+          const cosT = rand() * 2 - 1;
+          const sinT = Math.sqrt(Math.max(0, 1 - cosT * cosT));
+          const phi = rand() * Math.PI * 2;
+          localDir.set(sinT * Math.cos(phi), cosT, sinT * Math.sin(phi)).normalize();
+
+          this.localToWorld(localOrigin, worldOrigin);
+          worldDir.copy(localDir).applyQuaternion(this.quaternion).normalize();
+          raycaster.set(worldOrigin, worldDir);
+
+          const intHits = raycaster.intersectObjects(this.intRayMeshes, false);
+          const allHits = raycaster.intersectObjects(allRayMeshes, false);
+          if (allHits.length === 0 || intHits.length === 0) {
+            const doorId = checkAirlockDoorway(
+              localOrigin.x,
+              localOrigin.y,
+              localOrigin.z,
+              localDir.x,
+              localDir.y,
+              localDir.z,
+            );
+            if (doorId) {
+              excludedIntentionalRays++;
+              excludedInteriorRays++;
+              excludedIdSet.add(doorId);
+            } else {
+              leakedRays++;
+              interiorLeakedRays++;
+              const exitX = localOrigin.x + localDir.x * 10;
+              const exitY = localOrigin.y + localDir.y * 10;
+              const exitZ = localOrigin.z + localDir.z * 10;
+              allLeaks.push({
+                module: mod,
+                localPos: [
+                  Number(exitX.toFixed(2)),
+                  Number(exitY.toFixed(2)),
+                  Number(exitZ.toFixed(2)),
+                ],
+                originPos: [
+                  Number(localOrigin.x.toFixed(2)),
+                  Number(localOrigin.y.toFixed(2)),
+                  Number(localOrigin.z.toFixed(2)),
+                ],
+                reason: allHits.length === 0 ? 'escapou ao infinito' : 'atravessou corredor',
+              });
+            }
+          }
+        } else if (i < 530) {
+          const k = (i - 460) % 4;
+          mod = `pad${k}`;
+          const a = STATION_ARM_ANGLES[k];
+          const fx = Math.sin(a);
+          const fz = Math.cos(a);
+          const rx = Math.cos(a);
+          const rz = -Math.sin(a);
+          const u = (rand() - 0.5) * 28.0;
+          const r = 95.5 + rand() * 29.0;
+          localOrigin.set(rx * u + fx * r, 1.5, rz * u + fz * r);
+
+          const testBulkhead = i % 2 === 0;
+          const targetU = (rand() - 0.5) * 29.0;
+          const targetR = testBulkhead ? 94.0 : 94.5 + rand() * 31.0;
+          const targetY = testBulkhead ? 0.2 + rand() * 4.2 : -0.1;
+          if (testBulkhead && Math.abs(targetU) <= 2.35 && targetY <= 3.7) {
+            excludedIntentionalRays++;
+            excludedIdSet.add(`pad${k}-airlock-door`);
+            continue;
+          }
+          const tx = rx * targetU + fx * targetR;
+          const tz = rz * targetU + fz * targetR;
+          localDir.set(tx - localOrigin.x, targetY - localOrigin.y, tz - localOrigin.z).normalize();
+
+          this.localToWorld(localOrigin, worldOrigin);
+          worldDir.copy(localDir).applyQuaternion(this.quaternion).normalize();
+          raycaster.set(worldOrigin, worldDir);
+
+          const hits = raycaster.intersectObjects(allRayMeshes, false);
+          if (hits.length === 0) {
+            leakedRays++;
+            allLeaks.push({
+              module: mod,
+              localPos: [Number(tx.toFixed(2)), Number(targetY.toFixed(2)), Number(tz.toFixed(2))],
+              originPos: [
+                Number(localOrigin.x.toFixed(2)),
+                Number(localOrigin.y.toFixed(2)),
+                Number(localOrigin.z.toFixed(2)),
+              ],
+              reason: testBulkhead ? 'fenda na antepara do convés' : 'fenda no piso do convés',
+            });
+          }
+        } else {
+          mod = 'core';
+          const ang = rand() * Math.PI * 2;
+          const y = -2.2 + rand() * 17.0;
+          localOrigin.set(Math.sin(ang) * 62.0, y, Math.cos(ang) * 62.0);
+          localDir.set(-Math.sin(ang), 0, -Math.cos(ang)).normalize();
+          let portalId: string | null = null;
+          for (let k = 0; k < 4; k++) {
+            const a = STATION_ARM_ANGLES[k];
+            const uu = localOrigin.x * Math.cos(a) - localOrigin.z * Math.sin(a);
+            const rr = localOrigin.x * Math.sin(a) + localOrigin.z * Math.cos(a);
+            if (rr > 0 && Math.abs(uu) < 5.0 && y < 5.8) {
+              portalId = `arm${k}-portal`;
+            }
+          }
+          if (portalId) {
+            excludedIntentionalRays++;
+            excludedIdSet.add(portalId);
+            continue;
+          }
+
+          this.localToWorld(localOrigin, worldOrigin);
+          worldDir.copy(localDir).applyQuaternion(this.quaternion).normalize();
+          raycaster.set(worldOrigin, worldDir);
+
+          const hits = raycaster.intersectObjects(this.extRayMeshes, false);
+          if (hits.length === 0 || hits[0].distance > 14.0) {
+            leakedRays++;
+            allLeaks.push({
+              module: mod,
+              localPos: [
+                Number((Math.sin(ang) * 54.0).toFixed(2)),
+                Number(y.toFixed(2)),
+                Number((Math.cos(ang) * 54.0).toFixed(2)),
+              ],
+              originPos: [
+                Number(localOrigin.x.toFixed(2)),
+                Number(localOrigin.y.toFixed(2)),
+                Number(localOrigin.z.toFixed(2)),
+              ],
+              reason: 'fenda no casco/janelas do núcleo',
+            });
+          }
+        }
+      }
+    } finally {
+      this.root.visible = savedRootVis;
+      this.extDetailGroup.visible = savedExtVis;
+      this.lodExteriorGroup.visible = savedLodVis;
+      this.interiorGroup.visible = savedIntVis;
+      this.coreHallGroup.visible = savedCoreVis;
+      for (let k = 0; k < this.armCorridorMeshes.length; k++) {
+        this.armCorridorMeshes[k].visible = savedArmVis[k];
+      }
+      for (let i = 0; i < this.scanMaterials.length; i++) {
+        this.scanMaterials[i].side = savedSides[i];
+      }
+      this.root.updateMatrixWorld(true);
+    }
+
+    const effectiveRays = Math.max(1, TOTAL_RAYS - excludedIntentionalRays);
+    const effectiveIntRays = Math.max(1, interiorRays - excludedInteriorRays);
+    const leakPct = (leakedRays / effectiveRays) * 100;
+    const interiorLeakPct = (interiorLeakedRays / effectiveIntRays) * 100;
+    const topLeaks = allLeaks.slice(0, 10);
+    const excludedIds = Array.from(excludedIdSet).sort();
+
+    // Active station draw calls when near with interior visible (+4 instanced meshes)
+    const drawCallsNear = this.nearDrawCallsCount + 4;
+    const lines: string[] = [
+      '=== Varredura de Vazamentos de Luz da Estação ===',
+      `Raios lançados: ${TOTAL_RAYS} (${effectiveRays} efetivos, ${excludedIntentionalRays} excluídos por abertura intencional)`,
+      `Vazamentos totais: ${leakedRays}/${effectiveRays} (${leakPct.toFixed(2)}%)`,
+      `Vazamentos nos módulos interiores: ${interiorLeakedRays}/${effectiveIntRays} (${interiorLeakPct.toFixed(2)}%)`,
+      `Malhas ativas (perto): ${drawCallsNear} draw calls · ${this.nearTrisCount} triângulos estáticos (${this.totalTrisCount} total com LOD)`,
+      `Aberturas intencionais excluídas: ${excludedIds.length > 0 ? excludedIds.join(', ') : 'nenhuma atingida'}`,
+    ];
+    if (topLeaks.length > 0) {
+      lines.push(`\nTop ${topLeaks.length} pontos de saída:`);
+      for (let i = 0; i < topLeaks.length; i++) {
+        const pt = topLeaks[i];
+        lines.push(
+          `- [${pt.module}] (${pt.localPos.join(', ')}) — ${pt.reason}`,
+        );
+      }
+    } else {
+      lines.push('\nNenhum vazamento de luz detectado nos módulos interiores ou convés.');
+    }
+
+    return {
+      totalRays: TOTAL_RAYS,
+      effectiveRays,
+      leakedRays,
+      leakPct,
+      interiorRays,
+      interiorLeakedRays,
+      interiorLeakPct,
+      excludedIntentionalRays,
+      excludedIds,
+      topLeaks,
+      allLeakPoints: allLeaks,
+      drawCallsNear,
+      trianglesNear: this.nearTrisCount,
+      trianglesTotal: this.totalTrisCount,
+      formattedText: lines.join('\n'),
+    };
+  }
+
+  public getTestSpotPoseLocal(
+    spot: StationTestSpot,
+    outPos: THREE.Vector3,
+    outLookAt: THREE.Vector3,
+  ): { mode: 'ship' | 'character'; padIndex: number; label: string } {
+    switch (spot) {
+      case 'arm0-tip':
+        outPos.set(0, -1.2, 136);
+        outLookAt.set(0, 0.4, 148);
+        return { mode: 'character', padIndex: 0, label: 'Ponta do Braço 0' };
+      case 'solar-wing':
+        outPos.set(19.5, 1.9, 72);
+        outLookAt.set(0, 1.9, 72);
+        return { mode: 'character', padIndex: 0, label: 'Asa Solar (Braço 0)' };
+      case 'crown':
+        outPos.set(0, 31.8, 18);
+        outLookAt.set(0, 36.0, 0);
+        return { mode: 'character', padIndex: 0, label: 'Coroa Superior' };
+      case 'under-pad2':
+        outPos.set(0, -16.0, -110);
+        outLookAt.set(0, -4.4, -110);
+        return { mode: 'ship', padIndex: 2, label: 'Debaixo da Plataforma 3 (Braço 2)' };
+      case 'arm1-corridor':
+        outPos.set(62, 0.0, 0);
+        outLookAt.set(0, 1.5, 0);
+        return { mode: 'character', padIndex: 1, label: 'Corredor do Braço 1' };
+    }
+  }
+
   public getPlatformIndexLocal(lx: number, lz: number): number {
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
+      const a = STATION_ARM_ANGLES[k];
       const fx = Math.sin(a);
       const fz = Math.cos(a);
       const rx = Math.cos(a);
@@ -1608,9 +2145,9 @@ export class SpaceStationManager {
       const along = lx * fx + lz * fz;
       const lateral = lx * rx + lz * rz;
       if (
-        along >= PLATFORM_CENTER_R - PLATFORM_HALF_SIZE &&
-        along <= PLATFORM_CENTER_R + PLATFORM_HALF_SIZE &&
-        Math.abs(lateral) <= PLATFORM_HALF_SIZE
+        along >= STATION_PLATFORM_CENTER_R - STATION_PLATFORM_HALF_SIZE &&
+        along <= STATION_PLATFORM_CENTER_R + STATION_PLATFORM_HALF_SIZE &&
+        Math.abs(lateral) <= STATION_PLATFORM_HALF_SIZE
       ) {
         return k;
       }
@@ -1622,9 +2159,9 @@ export class SpaceStationManager {
     let best = 0;
     let bestD2 = Infinity;
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
-      const px = Math.sin(a) * PLATFORM_CENTER_R;
-      const pz = Math.cos(a) * PLATFORM_CENTER_R;
+      const a = STATION_ARM_ANGLES[k];
+      const px = Math.sin(a) * STATION_PLATFORM_CENTER_R;
+      const pz = Math.cos(a) * STATION_PLATFORM_CENTER_R;
       const d2 = (lx - px) * (lx - px) + (lz - pz) * (lz - pz);
       if (d2 < bestD2) {
         bestD2 = d2;
@@ -1642,7 +2179,7 @@ export class SpaceStationManager {
     out: THREE.Vector3,
   ): void {
     const k = Math.max(0, Math.min(3, platformIdx));
-    const a = ARM_ANGLES[k];
+    const a = STATION_ARM_ANGLES[k];
     const fx = Math.sin(a);
     const fz = Math.cos(a);
     const rx = Math.cos(a);
@@ -1652,13 +2189,13 @@ export class SpaceStationManager {
     const latRaw = lx * rx + lz * rz;
     const along = THREE.MathUtils.clamp(
       alongRaw,
-      PLATFORM_CENTER_R - PLATFORM_HALF_SIZE + margin,
-      PLATFORM_CENTER_R + PLATFORM_HALF_SIZE - margin,
+      STATION_PLATFORM_CENTER_R - STATION_PLATFORM_HALF_SIZE + margin,
+      STATION_PLATFORM_CENTER_R + STATION_PLATFORM_HALF_SIZE - margin,
     );
     const lateral = THREE.MathUtils.clamp(
       latRaw,
-      -PLATFORM_HALF_SIZE + margin,
-      PLATFORM_HALF_SIZE - margin,
+      -STATION_PLATFORM_HALF_SIZE + margin,
+      STATION_PLATFORM_HALF_SIZE - margin,
     );
     out.set(rx * lateral + fx * along, out.y, rz * lateral + fz * along);
   }
@@ -1669,11 +2206,10 @@ export class SpaceStationManager {
     outFwdWorld: THREE.Vector3,
   ): void {
     const k = Math.max(0, Math.min(3, platformIdx));
-    const a = ARM_ANGLES[k];
+    const a = STATION_ARM_ANGLES[k];
     const fx = Math.sin(a);
     const fz = Math.cos(a);
-    outPos.set(fx * PLATFORM_CENTER_R, 0, fz * PLATFORM_CENTER_R);
-    // Face inward toward the airlock and central core!
+    outPos.set(fx * STATION_PLATFORM_CENTER_R, 0, fz * STATION_PLATFORM_CENTER_R);
     outFwdWorld.set(-fx, 0, -fz).applyQuaternion(this.quaternion).normalize();
   }
 
@@ -1731,12 +2267,16 @@ export class SpaceStationManager {
       this.extSpinnerBottomMesh.rotation.y = -elapsed * 0.1;
     }
 
-    // Check distance to station surface (r = 145, y in [-15..35]) for interior < 80 m
+    const bounds = this.layout.bounds;
     this.worldToLocal(focusPos, _localPos);
     const rad = Math.hypot(_localPos.x, _localPos.z);
-    const dRad = Math.max(0, rad - 145);
+    const dRad = Math.max(0, rad - this.outerHorizRadius);
     const dVert =
-      _localPos.y < -15 ? -15 - _localPos.y : _localPos.y > 35 ? _localPos.y - 35 : 0;
+      _localPos.y < bounds.minY
+        ? bounds.minY - _localPos.y
+        : _localPos.y > bounds.maxY
+          ? _localPos.y - bounds.maxY
+          : 0;
     const shouldShowInterior = dRad * dRad + dVert * dVert <= INTERIOR_SURFACE_DIST_SQ;
 
     if (shouldShowInterior !== this.interiorVisible) {
@@ -1745,25 +2285,26 @@ export class SpaceStationManager {
     }
     if (!this.interiorVisible) return;
 
-    // Room-by-room proximity visibility
     const showCore =
-      rad * rad <= CORE_HALL_VISIBLE_RAD_SQ && Math.abs(_localPos.y) <= 45;
+      rad * rad <= CORE_HALL_VISIBLE_RAD_SQ &&
+      _localPos.y >= bounds.minY - 8 &&
+      _localPos.y <= bounds.maxY + 8;
     if (showCore !== this.coreHallVisible) {
       this.coreHallVisible = showCore;
       this.coreHallGroup.visible = showCore;
     }
 
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
+      const a = STATION_ARM_ANGLES[k];
       const midX = Math.sin(a) * 63;
       const midZ = Math.cos(a) * 63;
       const dx = _localPos.x - midX;
       const dz = _localPos.z - midZ;
-      const showArm = dx * dx + _localPos.y * _localPos.y + dz * dz <= CORRIDOR_VISIBLE_DIST_SQ;
+      const showArm =
+        dx * dx + _localPos.y * _localPos.y + dz * dz <= CORRIDOR_VISIBLE_DIST_SQ;
       this.armCorridorMeshes[k].visible = showArm;
     }
 
-    // Automatic sliding airlock doors + proximity culling of door instances
     let charLocalX = 9999;
     let charLocalY = 9999;
     let charLocalZ = 9999;
@@ -1775,16 +2316,16 @@ export class SpaceStationManager {
     }
 
     let doorInstCount = 0;
+    let doorMoved = false;
     for (let k = 0; k < 4; k++) {
-      const a = ARM_ANGLES[k];
+      const a = STATION_ARM_ANGLES[k];
       const fx = Math.sin(a);
       const fz = Math.cos(a);
       const rx = Math.cos(a);
       const rz = -Math.sin(a);
-      const airX = fx * AIRLOCK_R;
-      const airZ = fz * AIRLOCK_R;
+      const airX = fx * STATION_AIRLOCK_R;
+      const airZ = fz * STATION_AIRLOCK_R;
 
-      // Open when character within 3.0 m
       const cdx = charLocalX - airX;
       const cdy = charLocalY - 1.2;
       const cdz = charLocalZ - airZ;
@@ -1803,28 +2344,32 @@ export class SpaceStationManager {
           targetDoor > this.doorOpenT[k]
             ? Math.min(1, this.doorOpenT[k] + speed * dt)
             : Math.max(0, this.doorOpenT[k] - speed * dt);
+        doorMoved = true;
       }
       const slide = this.doorOpenT[k] * 2.25;
 
-      // Sync left & right OBB colliders
       const leftU = -1.15 - slide;
       const rightU = 1.15 + slide;
       const lc = this.doorLeftCols[k];
       const rc = this.doorRightCols[k];
+      const exL = Math.abs(lc.cosYaw) * lc.hx + Math.abs(lc.sinYaw) * lc.hz;
+      const ezL = Math.abs(lc.sinYaw) * lc.hx + Math.abs(lc.cosYaw) * lc.hz;
       lc.cx = rx * leftU + airX;
       lc.cz = rz * leftU + airZ;
-      lc.min.x = lc.cx - (lc.hx ?? 1.15);
-      lc.max.x = lc.cx + (lc.hx ?? 1.15);
-      lc.min.z = lc.cz - (lc.hz ?? 0.25);
-      lc.max.z = lc.cz + (lc.hz ?? 0.25);
+      lc.minX = lc.cx - exL;
+      lc.maxX = lc.cx + exL;
+      lc.minZ = lc.cz - ezL;
+      lc.maxZ = lc.cz + ezL;
+
+      const exR = Math.abs(rc.cosYaw) * rc.hx + Math.abs(rc.sinYaw) * rc.hz;
+      const ezR = Math.abs(rc.sinYaw) * rc.hx + Math.abs(rc.cosYaw) * rc.hz;
       rc.cx = rx * rightU + airX;
       rc.cz = rz * rightU + airZ;
-      rc.min.x = rc.cx - (rc.hx ?? 1.15);
-      rc.max.x = rc.cx + (rc.hx ?? 1.15);
-      rc.min.z = rc.cz - (rc.hz ?? 0.25);
-      rc.max.z = rc.cz + (rc.hz ?? 0.25);
+      rc.minX = rc.cx - exR;
+      rc.maxX = rc.cx + exR;
+      rc.minZ = rc.cz - ezR;
+      rc.maxZ = rc.cz + ezR;
 
-      // Add to InstancedMesh if focus within 62 m of this airlock
       const fdx = _localPos.x - airX;
       const fdz = _localPos.z - airZ;
       if (fdx * fdx + _localPos.y * _localPos.y + fdz * fdz <= DOOR_VISIBLE_DIST_SQ) {
@@ -1840,13 +2385,17 @@ export class SpaceStationManager {
         this.airlockDoorsInstanced.setMatrixAt(doorInstCount++, _tmpMat);
       }
     }
+
+    if (doorMoved && this.debugWireVisible) {
+      this.updateDebugDoorWireframes();
+    }
+
     this.airlockDoorsInstanced.count = doorInstCount;
     this.airlockDoorsInstanced.visible = doorInstCount > 0;
     if (doorInstCount > 0) {
       this.airlockDoorsInstanced.instanceMatrix.needsUpdate = true;
     }
 
-    // Billboarding kiosk & platform terminal holograms (only nearby ones)
     if (cameraPos) {
       this.worldToLocal(cameraPos, _camLocalPos);
     } else {
@@ -1882,7 +2431,6 @@ export class SpaceStationManager {
       }
     }
 
-    // NPCs breathing animation (only when coreHallGroup is visible)
     if (this.coreHallVisible) {
       for (let i = 0; i < this.npcs.length; i++) {
         const npc = this.npcs[i];
@@ -1903,6 +2451,7 @@ export class SpaceStationManager {
   public prepareForShaderWarmup(): void {
     this.warmupSavedVisibles.clear();
     this.root.traverse((obj) => {
+      if (obj === this.debugWireLines || obj === this.lightLeakMarkersInstanced) return;
       this.warmupSavedVisibles.set(obj, obj.visible);
       obj.visible = true;
     });
@@ -1923,5 +2472,7 @@ export class SpaceStationManager {
     for (let i = 0; i < this.materials.length; i++) {
       this.materials[i].dispose();
     }
+    this.debugWireGeo?.dispose();
+    this.debugWireMat?.dispose();
   }
 }

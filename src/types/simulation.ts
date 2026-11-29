@@ -1,12 +1,63 @@
 import type { PlayerStateSnapshot } from '../engine/playerState';
 import type { PoiType } from '../engine/PoiManager';
+import type {
+  StationCharHorizLeakItem,
+  StationColliderAuditReport,
+  StationColliderGapItem,
+  StationPieceAuditItem,
+  StationWatertightLeakItem,
+  StationWatertightReport,
+} from '../engine/StationLayout';
 
 export type CameraMode = 'chase' | 'cockpit' | 'orbit';
 export type PlayerMode = 'ship' | 'character';
 export type CharacterCameraMode = 'third' | 'first';
 export type QualityLevel = 0 | 1 | 2 | 3;
 export type LandingState = 'flying' | 'landing' | 'landed' | 'takeoff';
-export type { PoiType };
+export type {
+  PoiType,
+  StationCharHorizLeakItem,
+  StationColliderAuditReport,
+  StationColliderGapItem,
+  StationPieceAuditItem,
+  StationWatertightLeakItem,
+  StationWatertightReport,
+};
+
+export interface StationColliderStats {
+  obb: number;
+  cyl: number;
+  sphere: number;
+  shipTests: number;
+  charTests: number;
+  avgMs: number;
+  worstMs: number;
+}
+
+export interface StationLightLeakPoint {
+  module: string;
+  localPos: [number, number, number];
+  originPos: [number, number, number];
+  reason: string;
+}
+
+export interface StationLightLeakReport {
+  totalRays: number;
+  effectiveRays: number;
+  leakedRays: number;
+  leakPct: number;
+  interiorRays: number;
+  interiorLeakedRays: number;
+  interiorLeakPct: number;
+  excludedIntentionalRays: number;
+  excludedIds: string[];
+  topLeaks: StationLightLeakPoint[];
+  allLeakPoints: StationLightLeakPoint[];
+  drawCallsNear: number;
+  trianglesNear: number;
+  trianglesTotal: number;
+  formattedText: string;
+}
 
 export interface ShipParams {
   rotationSpeed: number; // deg/s (default 110)
@@ -58,6 +109,7 @@ export interface DiagnosticFlags {
   terrainFewerPatches: boolean;
   useStandardTerrain: boolean;
   showColliders: boolean;
+  showStationColliders: boolean;
   noReentryGlow: boolean;
   noReentryParticles: boolean;
   noPois: boolean;
@@ -86,6 +138,7 @@ export const DEFAULT_DIAGNOSTICS: DiagnosticFlags = {
   terrainFewerPatches: false,
   useStandardTerrain: false,
   showColliders: false,
+  showStationColliders: false,
   noReentryGlow: false,
   noReentryParticles: false,
   noPois: false,
@@ -347,6 +400,7 @@ export interface TelemetrySnapshot {
   nearStationInteract: boolean;
   stationInteractKiosk: StationKioskId;
   stationInteractLabel: string;
+  stationColliderStats: StationColliderStats;
   player: PlayerStateSnapshot;
   indicator: OffScreenIndicatorState;
 }

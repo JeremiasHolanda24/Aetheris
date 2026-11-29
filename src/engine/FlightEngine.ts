@@ -21,9 +21,13 @@ import {
   QualityLevel,
   SimulationConfig,
   SonarHudState,
+  StationColliderAuditReport,
+  StationColliderStats,
   StationIndicatorState,
   StationInteractPrompt,
   StationKioskId,
+  StationLightLeakPoint,
+  StationLightLeakReport,
   TelemetrySnapshot,
 } from '../types/simulation';
 import { BeaconController } from './BeaconController';
@@ -82,11 +86,12 @@ import {
   AIRLOCK_R,
   SpaceStationManager,
   StationInteractQuery,
+  StationTestSpot,
 } from './SpaceStationManager';
 import { getPlanetTerrainHeight } from './terrainMath';
 import { WeaponsSystem } from './WeaponsSystem';
 
-export type { VirtualInputs };
+export type { StationTestSpot, VirtualInputs };
 
 // Pre-allocated math helpers outside render loop (Zero GC)
 const _shipForward = new THREE.Vector3();
@@ -757,6 +762,15 @@ export class FlightEngine {
     atmLua: 0,
     fx: 0,
   };
+  private readonly stationColliderStatsOut: StationColliderStats = {
+    obb: 0,
+    cyl: 0,
+    sphere: 0,
+    shipTests: 0,
+    charTests: 0,
+    avgMs: 0,
+    worstMs: 0,
+  };
   private readonly landingHooks: LandingHooks;
   private prevLandingState: LandingState = 'flying';
 
@@ -1301,6 +1315,9 @@ export class FlightEngine {
     if (flags.showColliders !== prev.showColliders) {
       this.shipCollidersDebugGroup.visible = flags.showColliders;
       this.treeCollidersDebugGroup.visible = flags.showColliders;
+    }
+    if (flags.showStationColliders !== prev.showStationColliders) {
+      this.stationManager.setDebugCollidersVisible(flags.showStationColliders);
     }
     if (flags.noPois !== prev.noPois) {
       this.poiManager.setForceDisabled(flags.noPois);
@@ -2459,6 +2476,142 @@ export class FlightEngine {
     this.lastTelemetryEmit = -1;
   }
 
+  public auditStationColliders(): StationColliderAuditReport {
+    return this.stationManager.runColliderAudit();
+  }
+
+  public scanStationLightLeaks(): StationLightLeakReport {
+    return this.stationManager.scanLightLeaks();
+  }
+
+  public setStationLightLeaksVisible(
+    visible: boolean,
+    points?: readonly StationLightLeakPoint[],
+  ): void {
+    this.stationManager.setLightLeakMarkersVisible(visible, points);
+  }
+
+  public teleportToStationTestSpot(spot: StationTestSpot): void {
+    if (this.benchmarkActive || this.descentBenchmarkActive) return;
+
+    const spec = this.stationManager.getTestSpotPoseLocal(
+      spot,
+      _poiPos,
+      _poiNormal,
+    );
+    const st = this.stationManager.getStationState();
+
+    if (spec.mode === 'ship') {
+      this.physics.landing.forceFlying();
+      this.prevLandingState = 'landed';
+      this.syncLandingClearing();
+
+      this.stationManager.localToWorld(_poiPos, this.physics.shipRoot.position);
+      this.stationManager.localToWorld(_poiNormal, _snapLookAt);
+      _benchForward
+        .subVectors(_snapLookAt, this.physics.shipRoot.position)
+        .normalize();
+      _benchRight.crossVectors(_benchForward, st.up);
+      if (_benchRight.lengthSq() < 1e-4) {
+        _benchRight.copy(st.right);
+      } else {
+        _benchRight.normalize();
+      }
+      _benchUp.crossVectors(_benchRight, _benchForward).normalize();
+      _benchBack.copy(_benchForward).negate();
+      _benchBasis.makeBasis(_benchRight, _benchUp, _benchBack);
+
+      this.physics.shipQuat.setFromRotationMatrix(_benchBasis).normalize();
+      this.physics.shipRoot.quaternion.copy(this.physics.shipQuat);
+      this.shipModel.group.quaternion.identity();
+      this.physics.velocity.set(0, 0, 0);
+      this.physics.reentryIntensity = 0;
+      this.physics.inSpace = true;
+      this.physics.atmospherePct = 0;
+
+      _snapCamPos
+        .copy(this.physics.shipRoot.position)
+        .addScaledVector(_benchForward, -16.0)
+        .addScaledVector(_benchUp, 4.5);
+      this.cameraRig.snapTo(_snapCamPos, _snapLookAt, st.up, false);
+      this.stationManager.update(
+        0.016,
+        this.timer.getElapsed(),
+        this.physics.shipRoot.position,
+        null,
+        this.cameraRig.camera.position,
+      );
+    } else {
+      this.physics.landOnStation(
+        this.stationManager,
+        this.planetManager,
+        _snapCamPos,
+        _snapLookAt,
+        _snapUp,
+        undefined,
+        spec.padIndex,
+      );
+      this.prevLandingState = 'flying';
+      this.syncLandingClearing();
+
+      if (this.playerMode === 'character') {
+        this.stationManager.localToWorld(_poiPos, this.character.root.position);
+        this.stationManager.localToWorld(_poiNormal, _snapLookAt);
+        _benchForward.subVectors(_snapLookAt, this.character.root.position);
+        _benchForward.addScaledVector(st.up, -_benchForward.dot(st.up));
+        if (_benchForward.lengthSq() < 1e-4) {
+          _benchForward.copy(st.back).negate();
+        }
+        _benchForward.normalize();
+
+        this.character.upDir.copy(st.up);
+        this.character.forwardDir.copy(_benchForward);
+        this.character.rightDir
+          .crossVectors(_benchForward, this.character.upDir)
+          .normalize();
+        this.character.aimDir.copy(_benchForward);
+        this.character.lookPitchRad = -0.04;
+        this.character.jetpackEnabled = false;
+        this.character.grounded = true;
+        this.character.velocity.set(0, 0, 0);
+
+        _benchBack.copy(_benchForward).negate();
+        _benchBasis.makeBasis(
+          this.character.rightDir,
+          this.character.upDir,
+          _benchBack,
+        );
+        this.character.root.quaternion.setFromRotationMatrix(_benchBasis);
+        this.character.model.group.quaternion.identity();
+
+        _snapCamPos
+          .copy(this.character.root.position)
+          .addScaledVector(this.character.upDir, 2.0)
+          .addScaledVector(this.character.forwardDir, -4.2)
+          .addScaledVector(this.character.rightDir, 0.65);
+        this.cameraRig.snapTo(
+          _snapCamPos,
+          _snapLookAt,
+          this.character.upDir,
+          false,
+        );
+        this.stationManager.update(
+          0.016,
+          this.timer.getElapsed(),
+          this.character.root.position,
+          this.character.root.position,
+          this.cameraRig.camera.position,
+        );
+      }
+    }
+
+    this.callbacks.onHudToast?.({
+      text: `Teleportado: ${spec.label}`,
+      tone: 'info',
+    });
+    this.lastTelemetryEmit = -1;
+  }
+
   public launchToOrbit(): void {
     if (this.benchmarkActive || this.descentBenchmarkActive) return;
     this.physics.launchToOrbit(
@@ -3360,6 +3513,7 @@ export class FlightEngine {
     let tFlora = 0;
     let tCamHud = 0;
 
+    this.stationManager.beginCollisionStatsFrame();
     let tMark = performance.now();
     this.computeSunDir(elapsed, _sunDir);
     this.planetManager.update(elapsed, _sunDir);
@@ -3791,6 +3945,7 @@ export class FlightEngine {
           maxSpeed: this.config.ship.maxSpeed,
           reentryIntensity: this.physics.reentryIntensity,
           landingState: this.physics.landing.state,
+          stationManager: this.stationManager,
         });
       }
     }
@@ -4200,6 +4355,7 @@ export class FlightEngine {
       );
     }
 
+    this.stationManager.endCollisionStatsFrame(rawDt);
     if (elapsed - this.lastTelemetryEmit >= 0.12) {
       this.lastTelemetryEmit = elapsed;
       this.emitTelemetry();
@@ -4529,6 +4685,10 @@ export class FlightEngine {
       nearStationInteract: this.nearStationInteract,
       stationInteractKiosk: this.stationInteractKiosk,
       stationInteractLabel: this.stationInteractLabel,
+      stationColliderStats: (() => {
+        this.stationManager.getColliderStats(this.stationColliderStatsOut);
+        return { ...this.stationColliderStatsOut };
+      })(),
       player: this.playerState.createSnapshot(),
       indicator:
         this.lastIndicator ??

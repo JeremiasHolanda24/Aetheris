@@ -11,6 +11,7 @@ import {
 import { PlanetTerrainManager } from './PlanetTerrainManager';
 import { ShipColliderBox } from './proceduralModels';
 import { SpaceStationManager } from './SpaceStationManager';
+import { StationCollider } from './StationLayout';
 
 const CHAR_COLLIDER_RADIUS = 0.35;
 const CHAR_COLLIDER_HEIGHT = 1.66;
@@ -201,6 +202,226 @@ function resolveCylinderObbColliders(
   return landedOnBox;
 }
 
+function resolveCharStationColliders(
+  localPos: THREE.Vector3,
+  localVel: THREE.Vector3,
+  colliders: readonly StationCollider[],
+  wasGrounded: boolean,
+  jetpackEnabled: boolean,
+): boolean {
+  let landed = false;
+  const radSqLimit = CHAR_COLLIDER_RADIUS * CHAR_COLLIDER_RADIUS;
+
+  for (let iter = 0; iter < 2; iter++) {
+    for (let i = 0; i < colliders.length; i++) {
+      const c = colliders[i];
+
+      if (c.kind === 'obb') {
+        let px = localPos.x;
+        let pz = localPos.z;
+        let minX = c.minX;
+        let maxX = c.maxX;
+        let minZ = c.minZ;
+        let maxZ = c.maxZ;
+        if (c.hasYaw) {
+          const dx0 = localPos.x - c.cx;
+          const dz0 = localPos.z - c.cz;
+          px = dx0 * c.cosYaw - dz0 * c.sinYaw;
+          pz = dx0 * c.sinYaw + dz0 * c.cosYaw;
+          minX = -c.hx;
+          maxX = c.hx;
+          minZ = -c.hz;
+          maxZ = c.hz;
+        }
+
+        const clx = THREE.MathUtils.clamp(px, minX, maxX);
+        const clz = THREE.MathUtils.clamp(pz, minZ, maxZ);
+        const dx = px - clx;
+        const dz = pz - clz;
+        const distXZSq = dx * dx + dz * dz;
+        if (distXZSq >= radSqLimit) continue;
+
+        const charMinY = localPos.y;
+        const charMaxY = charMinY + CHAR_COLLIDER_HEIGHT;
+
+        if (
+          charMinY >= c.maxY - 0.04 &&
+          charMinY <= c.maxY + 0.03 &&
+          localVel.y <= 0.1
+        ) {
+          localPos.y = c.maxY;
+          if (localVel.y < 0) localVel.y = 0;
+          landed = true;
+          continue;
+        }
+
+        let penXZ: number;
+        let pushLocalX = 0;
+        let pushLocalZ = 0;
+        if (distXZSq > 1e-10) {
+          const distXZ = Math.sqrt(distXZSq);
+          penXZ = CHAR_COLLIDER_RADIUS - distXZ;
+          pushLocalX = dx / distXZ;
+          pushLocalZ = dz / distXZ;
+        } else {
+          const toMinX = px - minX + CHAR_COLLIDER_RADIUS;
+          const toMaxX = maxX - px + CHAR_COLLIDER_RADIUS;
+          const toMinZ = pz - minZ + CHAR_COLLIDER_RADIUS;
+          const toMaxZ = maxZ - pz + CHAR_COLLIDER_RADIUS;
+          penXZ = toMinX;
+          pushLocalX = -1;
+          pushLocalZ = 0;
+          if (toMaxX < penXZ) {
+            penXZ = toMaxX;
+            pushLocalX = 1;
+            pushLocalZ = 0;
+          }
+          if (toMinZ < penXZ) {
+            penXZ = toMinZ;
+            pushLocalX = 0;
+            pushLocalZ = -1;
+          }
+          if (toMaxZ < penXZ) {
+            penXZ = toMaxZ;
+            pushLocalX = 0;
+            pushLocalZ = 1;
+          }
+        }
+
+        const stepDiff = c.maxY - charMinY;
+        if (
+          stepDiff > 0 &&
+          stepDiff < SHIP_STEP_HEIGHT &&
+          charMinY >= c.minY - 0.05 &&
+          (wasGrounded ||
+            (!jetpackEnabled && localVel.y <= 1.2) ||
+            penXZ >= stepDiff)
+        ) {
+          localPos.y = c.maxY;
+          if (localVel.y < 0) localVel.y = 0;
+          landed = true;
+          continue;
+        }
+
+        if (charMaxY <= c.minY || charMinY >= c.maxY) continue;
+
+        const penDown = charMaxY - c.minY;
+        if (
+          charMinY < c.minY &&
+          penDown < penXZ &&
+          (localVel.y > 0.05 || penDown < 0.35)
+        ) {
+          localPos.y -= penDown;
+          if (localVel.y > 0) localVel.y = 0;
+        } else {
+          const pushX = c.hasYaw
+            ? pushLocalX * c.cosYaw + pushLocalZ * c.sinYaw
+            : pushLocalX;
+          const pushZ = c.hasYaw
+            ? -pushLocalX * c.sinYaw + pushLocalZ * c.cosYaw
+            : pushLocalZ;
+          localPos.x += pushX * penXZ;
+          localPos.z += pushZ * penXZ;
+          const inward = localVel.x * pushX + localVel.z * pushZ;
+          if (inward < 0) {
+            localVel.x -= pushX * inward;
+            localVel.z -= pushZ * inward;
+          }
+        }
+      } else if (c.kind === 'cyl') {
+        const dx = localPos.x - c.cx;
+        const dz = localPos.z - c.cz;
+        const sumR = c.radius + CHAR_COLLIDER_RADIUS;
+        const distXZSq = dx * dx + dz * dz;
+        if (distXZSq >= sumR * sumR) continue;
+
+        const charMinY = localPos.y;
+        const charMaxY = charMinY + CHAR_COLLIDER_HEIGHT;
+
+        if (
+          charMinY >= c.y1 - 0.04 &&
+          charMinY <= c.y1 + 0.03 &&
+          localVel.y <= 0.1
+        ) {
+          localPos.y = c.y1;
+          if (localVel.y < 0) localVel.y = 0;
+          landed = true;
+          continue;
+        }
+
+        const distXZ = Math.sqrt(distXZSq);
+        const penXZ = sumR - distXZ;
+        const stepDiff = c.y1 - charMinY;
+        if (
+          stepDiff > 0 &&
+          stepDiff < SHIP_STEP_HEIGHT &&
+          charMinY >= c.y0 - 0.05 &&
+          (wasGrounded ||
+            (!jetpackEnabled && localVel.y <= 1.2) ||
+            penXZ >= stepDiff)
+        ) {
+          localPos.y = c.y1;
+          if (localVel.y < 0) localVel.y = 0;
+          landed = true;
+          continue;
+        }
+
+        if (charMaxY <= c.y0 || charMinY >= c.y1) continue;
+
+        const penDown = charMaxY - c.y0;
+        if (
+          charMinY < c.y0 &&
+          penDown < penXZ &&
+          (localVel.y > 0.05 || penDown < 0.35)
+        ) {
+          localPos.y -= penDown;
+          if (localVel.y > 0) localVel.y = 0;
+        } else {
+          const pushX = distXZ > 1e-4 ? dx / distXZ : 1;
+          const pushZ = distXZ > 1e-4 ? dz / distXZ : 0;
+          localPos.x += pushX * penXZ;
+          localPos.z += pushZ * penXZ;
+          const inward = localVel.x * pushX + localVel.z * pushZ;
+          if (inward < 0) {
+            localVel.x -= pushX * inward;
+            localVel.z -= pushZ * inward;
+          }
+        }
+      } else {
+        const capSegMinY = localPos.y + CHAR_COLLIDER_RADIUS;
+        const capSegMaxY = localPos.y + CHAR_COLLIDER_HEIGHT - CHAR_COLLIDER_RADIUS;
+        const segY = THREE.MathUtils.clamp(c.cy, capSegMinY, capSegMaxY);
+        const dx = localPos.x - c.cx;
+        const dy = segY - c.cy;
+        const dz = localPos.z - c.cz;
+        const sumR = c.radius + CHAR_COLLIDER_RADIUS;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq >= sumR * sumR) continue;
+        const dist = Math.sqrt(distSq);
+        const inv = dist > 1e-5 ? 1 / dist : 0;
+        const nx = inv > 0 ? dx * inv : 0;
+        const ny = inv > 0 ? dy * inv : 1;
+        const nz = inv > 0 ? dz * inv : 0;
+        const pen = sumR - dist;
+        localPos.x += nx * pen;
+        localPos.y += ny * pen;
+        localPos.z += nz * pen;
+        const inward = localVel.x * nx + localVel.y * ny + localVel.z * nz;
+        if (inward < 0) {
+          localVel.x -= nx * inward;
+          localVel.y -= ny * inward;
+          localVel.z -= nz * inward;
+        }
+        if (ny > 0.55 && localVel.y <= 0.1) {
+          landed = true;
+        }
+      }
+    }
+  }
+
+  return landed;
+}
+
 export class CharacterController {
   public readonly root = new THREE.Group();
   public readonly model: CharacterModelHandle;
@@ -221,6 +442,7 @@ export class CharacterController {
 
   private readonly scene: THREE.Scene;
   private readonly nearbyTrees: TreeCollider[] = [];
+  private readonly stationColliderScratch: StationCollider[] = [];
   private readonly prevMoonPos = new THREE.Vector3();
   private readonly prevMoonQuat = new THREE.Quaternion();
   private hasMoonTrack = false;
@@ -604,53 +826,40 @@ export class CharacterController {
 
     // Ground & Station Structure Collision
     if (onStation && stationManager) {
+      const tColStart = performance.now();
       const st = stationManager.getStationState();
       this.upDir.copy(st.up);
       stationManager.worldToLocal(this.root.position, _localPos);
       _localVel.copy(_relVel).applyQuaternion(st.invQuaternion);
 
-      const landedOnStation = resolveCylinderObbColliders(
-        _localPos,
-        _localVel,
-        stationManager.colliders,
-        false,
-        false,
-        wasGrounded,
-        this.jetpackEnabled,
+      const colCount = stationManager.queryCharColliders(
+        _localPos.x,
+        _localPos.y,
+        _localPos.z,
+        CHAR_COLLIDER_RADIUS,
+        CHAR_COLLIDER_HEIGHT,
+        this.stationColliderScratch,
       );
 
-      // Alien NPC cylinder colliders
-      const npcs = stationManager.npcColliders;
-      for (let i = 0; i < npcs.length; i++) {
-        const npc = npcs[i];
-        if (
-          _localPos.y >= npc.height ||
-          _localPos.y + CHAR_COLLIDER_HEIGHT <= 0
-        ) {
-          continue;
-        }
-        const dx = _localPos.x - npc.x;
-        const dz = _localPos.z - npc.z;
-        const minDist = CHAR_COLLIDER_RADIUS + npc.radius;
-        const distSq = dx * dx + dz * dz;
-        if (distSq >= minDist * minDist) continue;
-        const dist = Math.sqrt(distSq);
-        const nx = dist > 1e-4 ? dx / dist : 1;
-        const nz = dist > 1e-4 ? dz / dist : 0;
-        const pen = minDist - dist;
-        _localPos.x += nx * pen;
-        _localPos.z += nz * pen;
-        const inward = _localVel.x * nx + _localVel.z * nz;
-        if (inward < 0) {
-          _localVel.x -= nx * inward;
-          _localVel.z -= nz * inward;
-        }
-      }
+      const landedOnStation =
+        colCount > 0
+          ? resolveCharStationColliders(
+              _localPos,
+              _localVel,
+              this.stationColliderScratch,
+              wasGrounded,
+              this.jetpackEnabled,
+            )
+          : false;
 
       stationManager.localToWorld(_localPos, this.root.position);
       _relVel.copy(_localVel).applyQuaternion(st.quaternion);
       this.grounded = landedOnStation;
       this.altitude = Math.max(0, _localPos.y);
+      stationManager.recordCharCollisionSample(
+        performance.now() - tColStart,
+        colCount * 2,
+      );
     } else {
       // Terrain / Moon ground collision
       this.upDir.subVectors(this.root.position, _bodyCenter);

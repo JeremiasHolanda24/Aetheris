@@ -21,6 +21,7 @@ import {
 import { PlanetTerrainManager } from './PlanetTerrainManager';
 import { ShipModelHandle } from './proceduralModels';
 import { SpaceStationManager } from './SpaceStationManager';
+import { StationCollider } from './StationLayout';
 
 // Pre-allocated math helpers outside render loop (Zero GC)
 const _shipForward = new THREE.Vector3();
@@ -48,6 +49,24 @@ const _basisMat = new THREE.Matrix4();
 const _treeDiff = new THREE.Vector3();
 const _treeAxis = new THREE.Vector3();
 const _treeRadial = new THREE.Vector3();
+const _shipWorldQuat = new THREE.Quaternion();
+const _shipToStationQuat = new THREE.Quaternion();
+const _sphereOffset = new THREE.Vector3();
+
+// 5 ship-local collision spheres matching ShipModelHandle geometry (wingtips +-3.6m, nose -4.1m, tail +3.7m)
+const SHIP_COLLISION_SPHERES: ReadonlyArray<{
+  x: number;
+  y: number;
+  z: number;
+  r: number;
+}> = [
+  { x: 0, y: 0.05, z: -2.6, r: 1.5 },
+  { x: 0, y: 0.1, z: 0.0, r: 1.5 },
+  { x: 0, y: 0.05, z: 2.2, r: 1.5 },
+  { x: -2.7, y: 0.0, z: 1.85, r: 0.9 },
+  { x: 2.7, y: 0.0, z: 1.85, r: 0.9 },
+];
+const SHIP_BROADPHASE_RADIUS = 4.5;
 
 function createSoftShadowTexture(): THREE.CanvasTexture {
   const size = 64;
@@ -113,6 +132,7 @@ export class FlightPhysics {
   private bankRad = 0;
   private pitchVisualRad = 0;
   private readonly nearbyTrees: TreeCollider[] = [];
+  private readonly stationColliderScratch: StationCollider[] = [];
 
   private readonly stepOut: PhysicsStepResult = {
     speed: 0,
@@ -745,96 +765,247 @@ export class FlightPhysics {
         }
       }
 
-      // Space Station Structural OBB Collisions (leaves open landing platforms clear above y=0)
+      // Space Station Broadphase + 5-Sphere Multi-Shape Collisions (OBB, Cylinder, Sphere)
       if (stationManager) {
         const st = stationManager.getStationState();
-        if (this.shipRoot.position.distanceToSquared(st.center) < 175 * 175) {
+        const bounds = stationManager.getBounds();
+        const originCullR =
+          bounds.sphereRadius +
+          Math.hypot(
+            bounds.sphereCenterX,
+            bounds.sphereCenterY,
+            bounds.sphereCenterZ,
+          ) +
+          SHIP_BROADPHASE_RADIUS;
+        if (this.shipRoot.position.distanceToSquared(st.center) <= originCullR * originCullR) {
+          const tColStart = performance.now();
+          let colTests = 0;
           stationManager.worldToLocal(this.shipRoot.position, _stationLocalPos);
-          _stationLocalVel.copy(this.velocity).applyQuaternion(st.invQuaternion);
-          const shipRadius = 3.2;
-          const shipRadSq = shipRadius * shipRadius;
+          const dbx = _stationLocalPos.x - bounds.sphereCenterX;
+          const dby = _stationLocalPos.y - bounds.sphereCenterY;
+          const dbz = _stationLocalPos.z - bounds.sphereCenterZ;
+          const broadR = bounds.sphereRadius + SHIP_BROADPHASE_RADIUS;
 
-          const boxes = stationManager.shipBlockingBoxes;
-          for (let i = 0; i < boxes.length; i++) {
-            const box = boxes[i];
-            const rotated =
-              Boolean(box.hasYaw) &&
-              box.cx !== undefined &&
-              box.cz !== undefined &&
-              box.hx !== undefined &&
-              box.hz !== undefined &&
-              box.cosYaw !== undefined &&
-              box.sinYaw !== undefined;
+          if (dbx * dbx + dby * dby + dbz * dbz <= broadR * broadR) {
+            const colCount = stationManager.queryShipColliders(
+              _stationLocalPos.x,
+              _stationLocalPos.y,
+              _stationLocalPos.z,
+              SHIP_BROADPHASE_RADIUS,
+              this.stationColliderScratch,
+            );
 
-            let px = _stationLocalPos.x;
-            let pz = _stationLocalPos.z;
-            let minX = box.min.x;
-            let maxX = box.max.x;
-            let minZ = box.min.z;
-            let maxZ = box.max.z;
-            let cosY = 1;
-            let sinY = 0;
+            if (colCount > 0) {
+              _stationLocalVel.copy(this.velocity).applyQuaternion(st.invQuaternion);
+              _shipWorldQuat
+                .copy(this.shipQuat)
+                .multiply(this.shipModel.group.quaternion);
+              _shipToStationQuat.copy(st.invQuaternion).multiply(_shipWorldQuat);
 
-            if (rotated) {
-              const dx0 = _stationLocalPos.x - box.cx!;
-              const dz0 = _stationLocalPos.z - box.cz!;
-              cosY = box.cosYaw!;
-              sinY = box.sinYaw!;
-              px = dx0 * cosY - dz0 * sinY;
-              pz = dx0 * sinY + dz0 * cosY;
-              minX = -box.hx!;
-              maxX = box.hx!;
-              minZ = -box.hz!;
-              maxZ = box.hz!;
-            }
+              for (let iter = 0; iter < 2; iter++) {
+                for (let s = 0; s < SHIP_COLLISION_SPHERES.length; s++) {
+                  const sp = SHIP_COLLISION_SPHERES[s];
+                  _sphereOffset
+                    .set(sp.x, sp.y, sp.z)
+                    .applyQuaternion(_shipToStationQuat);
+                  let px = _stationLocalPos.x + _sphereOffset.x;
+                  let py = _stationLocalPos.y + _sphereOffset.y;
+                  let pz = _stationLocalPos.z + _sphereOffset.z;
+                  const r = sp.r;
+                  const rSq = r * r;
 
-            const cx = THREE.MathUtils.clamp(px, minX, maxX);
-            const cy = THREE.MathUtils.clamp(_stationLocalPos.y, box.min.y, box.max.y);
-            const cz = THREE.MathUtils.clamp(pz, minZ, maxZ);
-            const dx = px - cx;
-            const dy = _stationLocalPos.y - cy;
-            const dz = pz - cz;
-            const distSq = dx * dx + dy * dy + dz * dz;
-            if (distSq >= shipRadSq) continue;
+                  for (let i = 0; i < colCount; i++) {
+                    const c = this.stationColliderScratch[i];
+                    colTests++;
+                    if (
+                      px + r < c.minX ||
+                      px - r > c.maxX ||
+                      py + r < c.minY ||
+                      py - r > c.maxY ||
+                      pz + r < c.minZ ||
+                      pz - r > c.maxZ
+                    ) {
+                      continue;
+                    }
 
-            let nlx = 0;
-            let ny = 0;
-            let nlz = 0;
-            let pen = 0;
-            if (distSq > 1e-8) {
-              const d = Math.sqrt(distSq);
-              nlx = dx / d;
-              ny = dy / d;
-              nlz = dz / d;
-              pen = shipRadius - d;
-            } else {
-              const penYTop = box.max.y - _stationLocalPos.y + shipRadius;
-              nlx = 0;
-              ny = 1;
-              nlz = 0;
-              pen = penYTop;
-            }
+                    let nx = 0;
+                    let ny = 0;
+                    let nz = 0;
+                    let pen = 0;
+                    let hit = false;
 
-            const nx = rotated ? nlx * cosY + nlz * sinY : nlx;
-            const nz = rotated ? -nlx * sinY + nlz * cosY : nlz;
+                    if (c.kind === 'obb') {
+                      let bx = px - c.cx;
+                      const by = py - c.cy;
+                      let bz = pz - c.cz;
+                      if (c.hasYaw) {
+                        const dx0 = bx;
+                        const dz0 = bz;
+                        bx = dx0 * c.cosYaw - dz0 * c.sinYaw;
+                        bz = dx0 * c.sinYaw + dz0 * c.cosYaw;
+                      }
+                      const clx = THREE.MathUtils.clamp(bx, -c.hx, c.hx);
+                      const cly = THREE.MathUtils.clamp(by, -c.hy, c.hy);
+                      const clz = THREE.MathUtils.clamp(bz, -c.hz, c.hz);
+                      const dx = bx - clx;
+                      const dy = by - cly;
+                      const dz = bz - clz;
+                      const distSq = dx * dx + dy * dy + dz * dz;
+                      if (distSq < rSq) {
+                        let nlx = 0;
+                        let nlz = 0;
+                        if (distSq > 1e-8) {
+                          const d = Math.sqrt(distSq);
+                          nlx = dx / d;
+                          ny = dy / d;
+                          nlz = dz / d;
+                          pen = r - d;
+                        } else {
+                          const pxPen = c.hx - Math.abs(bx);
+                          const pyPen = c.hy - Math.abs(by);
+                          const pzPen = c.hz - Math.abs(bz);
+                          if (pyPen <= pxPen && pyPen <= pzPen) {
+                            nlx = 0;
+                            ny = by >= 0 ? 1 : -1;
+                            nlz = 0;
+                            pen = pyPen + r;
+                          } else if (pxPen <= pzPen) {
+                            nlx = bx >= 0 ? 1 : -1;
+                            ny = 0;
+                            nlz = 0;
+                            pen = pxPen + r;
+                          } else {
+                            nlx = 0;
+                            ny = 0;
+                            nlz = bz >= 0 ? 1 : -1;
+                            pen = pzPen + r;
+                          }
+                        }
+                        if (c.hasYaw) {
+                          nx = nlx * c.cosYaw + nlz * c.sinYaw;
+                          nz = -nlx * c.sinYaw + nlz * c.cosYaw;
+                        } else {
+                          nx = nlx;
+                          nz = nlz;
+                        }
+                        hit = true;
+                      }
+                    } else if (c.kind === 'cyl') {
+                      const dx = px - c.cx;
+                      const dz = pz - c.cz;
+                      const rHorizSq = dx * dx + dz * dz;
+                      const rHoriz = Math.sqrt(rHorizSq);
+                      const clampedY = THREE.MathUtils.clamp(py, c.y0, c.y1);
+                      const dy = py - clampedY;
 
-            _stationLocalPos.x += nx * pen;
-            _stationLocalPos.y += ny * pen;
-            _stationLocalPos.z += nz * pen;
-            const inward =
-              _stationLocalVel.x * nx +
-              _stationLocalVel.y * ny +
-              _stationLocalVel.z * nz;
-            if (inward < 0) {
-              if (-inward > maxImpactSpeed) maxImpactSpeed = -inward;
-              _stationLocalVel.x -= nx * inward;
-              _stationLocalVel.y -= ny * inward;
-              _stationLocalVel.z -= nz * inward;
+                      if (rHoriz <= c.radius) {
+                        if (py >= c.y0 && py <= c.y1) {
+                          const penSide = c.radius - rHoriz;
+                          const penTop = c.y1 - py;
+                          const penBot = py - c.y0;
+                          if (penSide <= penTop && penSide <= penBot) {
+                            if (rHoriz > 1e-5) {
+                              nx = dx / rHoriz;
+                              nz = dz / rHoriz;
+                            } else {
+                              nx = 1;
+                              nz = 0;
+                            }
+                            ny = 0;
+                            pen = penSide + r;
+                          } else if (penTop <= penBot) {
+                            nx = 0;
+                            ny = 1;
+                            nz = 0;
+                            pen = penTop + r;
+                          } else {
+                            nx = 0;
+                            ny = -1;
+                            nz = 0;
+                            pen = penBot + r;
+                          }
+                          hit = true;
+                        } else {
+                          const dist = Math.abs(dy);
+                          if (dist < r) {
+                            nx = 0;
+                            ny = dy >= 0 ? 1 : -1;
+                            nz = 0;
+                            pen = r - dist;
+                            hit = true;
+                          }
+                        }
+                      } else {
+                        const dr = rHoriz - c.radius;
+                        const distSq = dr * dr + dy * dy;
+                        if (distSq < rSq) {
+                          const dist = Math.sqrt(distSq);
+                          if (dist > 1e-6) {
+                            const inv = 1 / dist;
+                            const ux = dx / rHoriz;
+                            const uz = dz / rHoriz;
+                            nx = dr * inv * ux;
+                            ny = dy * inv;
+                            nz = dr * inv * uz;
+                            pen = r - dist;
+                            hit = true;
+                          }
+                        }
+                      }
+                    } else {
+                      const dx = px - c.cx;
+                      const dy = py - c.cy;
+                      const dz = pz - c.cz;
+                      const sumR = c.radius + r;
+                      const distSq = dx * dx + dy * dy + dz * dz;
+                      if (distSq < sumR * sumR) {
+                        const dist = Math.sqrt(distSq);
+                        if (dist > 1e-5) {
+                          const inv = 1 / dist;
+                          nx = dx * inv;
+                          ny = dy * inv;
+                          nz = dz * inv;
+                        } else {
+                          nx = 0;
+                          ny = 1;
+                          nz = 0;
+                        }
+                        pen = sumR - dist;
+                        hit = true;
+                      }
+                    }
+
+                    if (!hit || pen <= 0) continue;
+
+                    _stationLocalPos.x += nx * pen;
+                    _stationLocalPos.y += ny * pen;
+                    _stationLocalPos.z += nz * pen;
+                    px += nx * pen;
+                    py += ny * pen;
+                    pz += nz * pen;
+
+                    const inward =
+                      _stationLocalVel.x * nx +
+                      _stationLocalVel.y * ny +
+                      _stationLocalVel.z * nz;
+                    if (inward < 0) {
+                      if (-inward > maxImpactSpeed) maxImpactSpeed = -inward;
+                      _stationLocalVel.x -= nx * inward;
+                      _stationLocalVel.y -= ny * inward;
+                      _stationLocalVel.z -= nz * inward;
+                    }
+                  }
+                }
+              }
+
+              stationManager.localToWorld(_stationLocalPos, this.shipRoot.position);
+              this.velocity.copy(_stationLocalVel).applyQuaternion(st.quaternion);
             }
           }
-
-          stationManager.localToWorld(_stationLocalPos, this.shipRoot.position);
-          this.velocity.copy(_stationLocalVel).applyQuaternion(st.quaternion);
+          stationManager.recordShipCollisionSample(
+            performance.now() - tColStart,
+            colTests,
+          );
         }
       }
 
