@@ -227,7 +227,6 @@ export class PlanetTerrainManager {
   private standardTerrainMaterial: THREE.MeshStandardMaterial | null = null;
   private unlitTerrainMaterial: THREE.MeshBasicMaterial;
   private useStandardTerrain = false;
-  private loggedLambertFragShader = false;
   private contourUniform = { value: 1.0 };
   private grassDetailUniform = { value: 1.0 };
   private highDetailScaleUniform = { value: 1.0 };
@@ -247,6 +246,8 @@ export class PlanetTerrainManager {
   private skyAtmoLightUniform = {
     value: new THREE.Vector4(0.18, 0.34, 0.62, 0.72),
   };
+  private headlampPosUniform = { value: new THREE.Vector4(0, 0, 0, 0) };
+  private headlampDirUniform = { value: new THREE.Vector3(0, 0, -1) };
   private morphRangeUniform = { value: new THREE.Vector2(55, 155) };
 
   private orbitalGeometry: THREE.BufferGeometry;
@@ -259,6 +260,10 @@ export class PlanetTerrainManager {
   private noReceiveShadow = false;
   private readonly lastShadowFocus = new THREE.Vector3();
   private hasShadowFocus = false;
+  private readonly lastCullCamPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  private readonly lastCullCamQuat = new THREE.Quaternion();
+  private readonly lastCullFocusPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  private lastCullValid = false;
 
   private rebuildPending = false;
   private rebuildPatchIdx = 0;
@@ -268,8 +273,12 @@ export class PlanetTerrainManager {
   private builtPatchCounter = 0;
 
   private atmosphereMesh: THREE.Mesh;
+  private atmosphereHazeMesh: THREE.Mesh;
   private atmosphereGeo: THREE.SphereGeometry;
   private atmosphereMat: THREE.ShaderMaterial;
+  private atmosphereHazeMat: THREE.ShaderMaterial;
+  private atmosphereEnabled = true;
+  private currentAtmoRadius = 447.5;
 
   private moonPivot = new THREE.Group();
   private moonMesh: THREE.Mesh;
@@ -344,7 +353,7 @@ export class PlanetTerrainManager {
     });
 
     this.contourUniform.value = initialParams.showContours ? 1.0 : 0.0;
-    this.terrainMaterial.customProgramCacheKey = () => 'planet-terrain-lambert-v3';
+    this.terrainMaterial.customProgramCacheKey = () => 'planet-terrain-lambert-v5';
     this.terrainMaterial.onBeforeCompile = (shader) => {
       this.patchTerrainShader(shader, true);
     };
@@ -489,14 +498,173 @@ export class PlanetTerrainManager {
     this.orbitalMesh.castShadow = false;
     this.root.add(this.orbitalMesh);
 
-    // Cyan-to-Violet Atmospheric Fresnel Glow Shell with Day/Night Terminator
-    this.atmosphereGeo = new THREE.SphereGeometry(1, 36, 24);
+    // Analytical Rayleigh/Mie Atmosphere: outer orbital halo + in-atmosphere 360° sky dome with clouds (1 draw call)
+    this.atmosphereGeo = new THREE.SphereGeometry(1, 44, 30);
     this.atmosphereMat = new THREE.ShaderMaterial({
       uniforms: {
-        uColorInner: { value: new THREE.Color(0x38bdf8) },
-        uColorOuter: { value: new THREE.Color(0x7c3aed) },
-        uColorSunset: { value: new THREE.Color(0xf97316) },
+        uColorInner: { value: new THREE.Color(0x63c0f2) },
+        uColorZenith: { value: new THREE.Color(0x2856a8) },
+        uColorSunset: { value: new THREE.Color(0xf09358) },
+        uColorNight: { value: new THREE.Color(0x162442) },
         uSunDir: { value: new THREE.Vector3(0.5, 0.7, 0.5).normalize() },
+        uRadii: { value: new THREE.Vector2(initialParams.planetRadius, initialParams.planetRadius + 80) },
+        uTime: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vWorldPos;
+        void main() {
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        varying vec3 vWorldPos;
+        uniform vec3 uColorInner;
+        uniform vec3 uColorZenith;
+        uniform vec3 uColorSunset;
+        uniform vec3 uColorNight;
+        uniform vec3 uSunDir;
+        uniform vec2 uRadii;
+        uniform float uTime;
+
+        float cHash3(vec3 p) {
+          p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+
+        float cNoise3(vec3 x) {
+          vec3 i = floor(x);
+          vec3 f = fract(x);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(
+              mix(cHash3(i + vec3(0.0, 0.0, 0.0)), cHash3(i + vec3(1.0, 0.0, 0.0)), f.x),
+              mix(cHash3(i + vec3(0.0, 1.0, 0.0)), cHash3(i + vec3(1.0, 1.0, 0.0)), f.x),
+              f.y
+            ),
+            mix(
+              mix(cHash3(i + vec3(0.0, 0.0, 1.0)), cHash3(i + vec3(1.0, 0.0, 1.0)), f.x),
+              mix(cHash3(i + vec3(0.0, 1.0, 1.0)), cHash3(i + vec3(1.0, 1.0, 1.0)), f.x),
+              f.y
+            ),
+            f.z
+          );
+        }
+
+        float cFbm3(vec3 p) {
+          float v = 0.56 * cNoise3(p);
+          v += 0.29 * cNoise3(p * 2.07 + vec3(4.3, 1.7, 7.1));
+          v += 0.15 * cNoise3(p * 4.13 + vec3(2.1, 9.4, 3.3));
+          return v;
+        }
+
+        void main() {
+          vec3 rayDir = normalize(vWorldPos - cameraPosition);
+          vec3 sunDir = normalize(uSunDir);
+          float camDist = length(cameraPosition);
+          float pR = uRadii.x;
+          float aR = uRadii.y;
+          float atmoThick = max(1.0, aR - pR);
+
+          float outsideT = smoothstep(aR * 0.96, aR * 1.12, camDist);
+
+          // 1. Orbital outer halo around planet curve (seen from space)
+          vec3 colOut = vec3(0.0);
+          if (outsideT > 0.001) {
+            float proj = dot(-cameraPosition, rayDir);
+            if (proj > 0.0) {
+              vec3 closest = cameraPosition + rayDir * proj;
+              float closestR = length(closest);
+              float rimAlt = clamp((closestR - pR) / atmoThick, 0.0, 1.0);
+              float limb = exp(-rimAlt * 3.8) * (1.0 - smoothstep(0.72, 1.0, rimAlt));
+
+              vec3 normAtLimb = normalize(closest);
+              float sunLimb = dot(normAtLimb, sunDir);
+              float dayLimb = smoothstep(-0.30, 0.32, sunLimb);
+              float terminator = exp(-pow((sunLimb + 0.04) * 3.6, 2.0));
+              float sunFwd = pow(max(0.0, dot(rayDir, sunDir)), 6.0);
+
+              vec3 limbCol = mix(uColorZenith, uColorInner, exp(-rimAlt * 2.2));
+              limbCol = mix(limbCol, uColorSunset, clamp(terminator * 0.65 + sunFwd * 0.35 * dayLimb, 0.0, 0.85));
+              vec3 nightGlow = uColorNight * (0.42 * exp(-rimAlt * 2.5));
+
+              colOut = mix(nightGlow, limbCol, dayLimb) * (mix(0.32, 1.0, dayLimb) * limb);
+            }
+          }
+
+          // 2. Full 360° sky dome inside atmosphere (soft natural sky, clouds, sunset band, sun disc)
+          vec3 colIn = vec3(0.0);
+          if (outsideT < 0.999) {
+            vec3 upDir = normalize(cameraPosition);
+            float elev = dot(rayDir, upDir);
+            float horizonMask = pow(1.0 - clamp(elev, 0.0, 1.0), 2.6);
+            float skyFade = smoothstep(-0.22, 0.04, elev);
+
+            float camAltT = 1.0 - smoothstep(pR + atmoThick * 0.25, aR, camDist);
+            float camSun = dot(upDir, sunDir);
+            float dayT = smoothstep(-0.22, 0.28, camSun);
+            float sunsetT = exp(-pow((camSun - 0.02) * 4.0, 2.0));
+            float sunAlign = max(0.0, dot(rayDir, sunDir));
+            float sunHoriz = 0.35 + 0.65 * pow(sunAlign, 2.0);
+
+            // Soft, airy daylight blue instead of saturated electric cobalt
+            vec3 dayZenith = vec3(0.065, 0.175, 0.36);
+            vec3 dayHorizon = vec3(0.28, 0.42, 0.56);
+            vec3 daySky = mix(dayZenith, dayHorizon, horizonMask);
+            daySky = mix(daySky, vec3(0.76, 0.44, 0.26), sunsetT * horizonMask * sunHoriz * 0.82);
+
+            vec3 nightSky = mix(uColorNight * 0.14, uColorNight * 0.85, horizonMask);
+            nightSky = mix(nightSky, vec3(0.45, 0.26, 0.22), sunsetT * horizonMask * sunHoriz * 0.55);
+
+            vec3 skyCol = mix(nightSky, daySky, dayT);
+
+            // Sun disc + Mie scattering corona
+            float sunDisc = smoothstep(0.9985, 0.9996, sunAlign);
+            float sunHalo = pow(sunAlign, 18.0) * 0.30 + pow(sunAlign, 4.0) * 0.10 * sunsetT;
+            vec3 sunCol = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.62, 0.36), sunsetT * 0.72);
+            skyCol += sunCol * (sunHalo + sunDisc * 1.35) * smoothstep(-0.18, 0.12, camSun) * smoothstep(-0.08, 0.06, elev);
+
+            // Seamless drifting fluffy clouds overhead
+            float cloudHoriz = smoothstep(0.02, 0.28, elev);
+            if (cloudHoriz > 0.001) {
+              vec3 drift = vec3(uTime * 0.014, 0.0, uTime * 0.006);
+              float cN = cFbm3(rayDir * 3.4 + upDir * 1.1 + drift);
+              float cMask = smoothstep(0.49, 0.76, cN) * cloudHoriz * 0.78;
+              float cLight = 0.72 + 0.28 * pow(sunAlign, 2.0);
+              vec3 dayCloud = mix(vec3(0.46, 0.54, 0.64), vec3(0.76, 0.80, 0.84) * cLight, smoothstep(0.48, 0.72, cN));
+              dayCloud = mix(dayCloud, vec3(0.90, 0.60, 0.42), sunsetT * (0.45 + 0.45 * sunAlign));
+              vec3 nightCloud = vec3(0.09, 0.13, 0.22);
+              vec3 cloudCol = mix(nightCloud, dayCloud, dayT);
+              skyCol = mix(skyCol, cloudCol, cMask);
+            }
+
+            colIn = skyCol * (skyFade * camAltT);
+          }
+
+          gl_FragColor = vec4(mix(colIn, colOut, outsideT), 1.0);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.BackSide,
+    });
+    this.atmosphereMesh = new THREE.Mesh(this.atmosphereGeo, this.atmosphereMat);
+    this.atmosphereMesh.renderOrder = 4;
+    this.atmosphereMesh.userData.perfTag = 'atmLua';
+    this.root.add(this.atmosphereMesh);
+
+    // FrontSide orbital limb wrap + swirling cloud layer (visible ONLY from space; 0 extra cost on surface)
+    this.atmosphereHazeMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColorInner: this.atmosphereMat.uniforms.uColorInner,
+        uColorZenith: this.atmosphereMat.uniforms.uColorZenith,
+        uColorSunset: this.atmosphereMat.uniforms.uColorSunset,
+        uSunDir: this.atmosphereMat.uniforms.uSunDir,
+        uAtmoRadius: { value: initialParams.planetRadius + 80 },
+        uTime: this.atmosphereMat.uniforms.uTime,
       },
       vertexShader: `
         varying vec3 vNormalWorld;
@@ -512,31 +680,73 @@ export class PlanetTerrainManager {
         varying vec3 vNormalWorld;
         varying vec3 vWorldPos;
         uniform vec3 uColorInner;
-        uniform vec3 uColorOuter;
+        uniform vec3 uColorZenith;
         uniform vec3 uColorSunset;
         uniform vec3 uSunDir;
+        uniform float uAtmoRadius;
+        uniform float uTime;
+
+        float cHash3(vec3 p) {
+          p = fract(p * 0.3183099 + vec3(0.1, 0.2, 0.3));
+          p *= 17.0;
+          return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+        }
+
+        float cNoise3(vec3 x) {
+          vec3 i = floor(x);
+          vec3 f = fract(x);
+          f = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(
+              mix(cHash3(i + vec3(0.0, 0.0, 0.0)), cHash3(i + vec3(1.0, 0.0, 0.0)), f.x),
+              mix(cHash3(i + vec3(0.0, 1.0, 0.0)), cHash3(i + vec3(1.0, 1.0, 0.0)), f.x),
+              f.y
+            ),
+            mix(
+              mix(cHash3(i + vec3(0.0, 0.0, 1.0)), cHash3(i + vec3(1.0, 0.0, 1.0)), f.x),
+              mix(cHash3(i + vec3(0.0, 1.0, 1.0)), cHash3(i + vec3(1.0, 1.0, 1.0)), f.x),
+              f.y
+            ),
+            f.z
+          );
+        }
+
         void main() {
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
           vec3 normW = normalize(vNormalWorld);
-          float rim = clamp(0.65 - dot(viewDir, -normW), 0.0, 1.0);
+          float ndv = max(0.0, dot(viewDir, normW));
+          float fresnel = pow(1.0 - ndv, 3.2);
           float sunDot = dot(normW, normalize(uSunDir));
-          float dayMask = smoothstep(-0.32, 0.35, sunDot);
-          float terminator = exp(-pow(sunDot * 3.8, 2.0));
-          float intensity = pow(rim, 2.5) * mix(0.10, 0.90, dayMask);
-          vec3 dayCol = mix(uColorOuter, uColorInner, pow(rim, 1.4));
-          vec3 col = mix(dayCol, uColorSunset, terminator * 0.55);
-          gl_FragColor = vec4(col, intensity);
+          float dayMask = smoothstep(-0.28, 0.35, sunDot);
+          float terminator = exp(-pow((sunDot + 0.04) * 3.8, 2.0));
+          float fadeIn = smoothstep(uAtmoRadius * 1.03, uAtmoRadius * 1.24, length(cameraPosition));
+
+          // Orbital blue Fresnel limb wrap
+          vec3 hazeCol = mix(uColorZenith * 0.60, uColorInner, pow(1.0 - ndv, 1.8));
+          hazeCol = mix(hazeCol, uColorSunset, terminator * 0.58);
+          vec3 outCol = hazeCol * (fresnel * mix(0.08, 0.85, dayMask));
+
+          // Soft orbital cloud bands rotating gently over the planet
+          vec3 cp = normW * 3.2 + vec3(uTime * 0.012, 0.0, uTime * 0.005);
+          float cN = 0.64 * cNoise3(cp) + 0.36 * cNoise3(cp * 2.15 + vec3(3.7, 8.2, 1.9));
+          float cMask = smoothstep(0.50, 0.78, cN) * 0.42;
+          vec3 cloudCol = mix(vec3(0.10, 0.14, 0.24), vec3(0.92, 0.94, 0.98), dayMask);
+          cloudCol = mix(cloudCol, uColorSunset, terminator * 0.45);
+          outCol += cloudCol * cMask;
+
+          gl_FragColor = vec4(outCol * fadeIn, 1.0);
         }
       `,
       transparent: true,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
-      side: THREE.BackSide,
+      side: THREE.FrontSide,
     });
-    this.atmosphereMesh = new THREE.Mesh(this.atmosphereGeo, this.atmosphereMat);
-    this.atmosphereMesh.renderOrder = 4;
-    this.atmosphereMesh.userData.perfTag = 'atmLua';
-    this.root.add(this.atmosphereMesh);
+    this.atmosphereHazeMesh = new THREE.Mesh(this.atmosphereGeo, this.atmosphereHazeMat);
+    this.atmosphereHazeMesh.renderOrder = 5;
+    this.atmosphereHazeMesh.visible = false;
+    this.atmosphereHazeMesh.userData.perfTag = 'atmLua';
+    this.root.add(this.atmosphereHazeMesh);
 
     // Distant Orbiting Moon (unit radius geometry scaled to planetRadius * MOON_RADIUS_RATIO)
     this.moonGeo = new THREE.IcosahedronGeometry(1, 2);
@@ -574,6 +784,7 @@ export class PlanetTerrainManager {
   private warmupSavedOrbitalVisible = false;
   private warmupSavedOrbitalReceiveShadow = false;
   private warmupSavedAtmoVisible = true;
+  private warmupSavedAtmoHazeVisible = false;
   private warmupSavedMoonVisible = true;
   private readonly warmupSavedPatchVisible: boolean[] = [];
   private readonly warmupSavedPatchShadow: boolean[] = [];
@@ -582,12 +793,14 @@ export class PlanetTerrainManager {
     this.warmupSavedOrbitalVisible = this.orbitalMesh.visible;
     this.warmupSavedOrbitalReceiveShadow = this.orbitalMesh.receiveShadow;
     this.warmupSavedAtmoVisible = this.atmosphereMesh.visible;
+    this.warmupSavedAtmoHazeVisible = this.atmosphereHazeMesh.visible;
     this.warmupSavedMoonVisible = this.moonMesh.visible;
     this.warmupSavedPatchVisible.length = 0;
     this.warmupSavedPatchShadow.length = 0;
 
     this.orbitalMesh.visible = true;
     this.atmosphereMesh.visible = true;
+    this.atmosphereHazeMesh.visible = true;
     this.moonMesh.visible = true;
 
     for (let i = 0; i < this.patches.length; i++) {
@@ -604,6 +817,7 @@ export class PlanetTerrainManager {
     this.orbitalMesh.visible = this.warmupSavedOrbitalVisible;
     this.orbitalMesh.receiveShadow = this.warmupSavedOrbitalReceiveShadow;
     this.atmosphereMesh.visible = this.warmupSavedAtmoVisible;
+    this.atmosphereHazeMesh.visible = this.warmupSavedAtmoHazeVisible;
     this.moonMesh.visible = this.warmupSavedMoonVisible;
     for (let i = 0; i < this.patches.length; i++) {
       const m = this.patches[i].mesh;
@@ -622,11 +836,13 @@ export class PlanetTerrainManager {
 
   public setForceOrbitalTerrain(force: boolean): void {
     this.forceOrbitalTerrain = force;
+    this.lastCullValid = false;
     this.syncOrbitalMaterial();
   }
 
   public setTerrainFewerPatches(enabled: boolean): void {
     this.terrainFewerPatches = enabled;
+    this.lastCullValid = false;
     this.syncOrbitalMaterial();
   }
 
@@ -655,6 +871,19 @@ export class PlanetTerrainManager {
     this.skyAtmoLightUniform.value.set(r, g, b, strength);
   }
 
+  public setHeadlamp(
+    x: number,
+    y: number,
+    z: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    intensity: number,
+  ): void {
+    this.headlampPosUniform.value.set(x, y, z, intensity);
+    this.headlampDirUniform.value.set(dx, dy, dz);
+  }
+
   public setMorphRange(near: number, far: number): void {
     this.morphRangeUniform.value.set(near, far);
   }
@@ -676,7 +905,7 @@ export class PlanetTerrainManager {
       side: THREE.FrontSide,
       fog: false,
     });
-    mat.customProgramCacheKey = () => 'planet-terrain-standard-v1';
+    mat.customProgramCacheKey = () => 'planet-terrain-standard-v2';
     mat.onBeforeCompile = (shader) => {
       this.patchTerrainShader(shader, false);
     };
@@ -703,6 +932,8 @@ export class PlanetTerrainManager {
     shader.uniforms.uHorizonFogColor = this.horizonFogColorUniform;
     shader.uniforms.uHorizonFogParams = this.horizonFogParamsUniform;
     shader.uniforms.uSkyAtmoLight = this.skyAtmoLightUniform;
+    shader.uniforms.uHeadlampPos = this.headlampPosUniform;
+    shader.uniforms.uHeadlampDir = this.headlampDirUniform;
     shader.uniforms.uMorphRange = this.morphRangeUniform;
 
     shader.vertexShader = shader.vertexShader
@@ -771,6 +1002,8 @@ export class PlanetTerrainManager {
         uniform mediump vec3 uHorizonFogColor;
         uniform mediump vec3 uHorizonFogParams;
         uniform mediump vec4 uSkyAtmoLight;
+        uniform highp vec4 uHeadlampPos;
+        uniform mediump vec3 uHeadlampDir;
         uniform sampler2D uNoiseTex;
 
         mediump vec3 grassPerturbNormalArb(vec3 surf_pos, vec3 surf_norm, mediump vec2 dHdxy, float faceDir) {
@@ -869,6 +1102,31 @@ export class PlanetTerrainManager {
         );
         diffuseColor.rgb = mix(diffuseColor.rgb, iceCol, iceBlend);
 
+        // Subtle ocean shimmer + animated shoreline foam on unfrozen coasts
+        if (uDiagNoTexture < 0.5 && vTerrainData.z < 0.56 && polarMask < 0.99) {
+          mediump float unfrozen = 1.0 - polarMask;
+          mediump float waterMask = (1.0 - smoothstep(0.39, 0.45, vTerrainData.z)) * unfrozen;
+          if (waterMask > 0.001 && vDetailFade > 0.001) {
+            highp float ripple = sin(uTime * 1.45 + vPlanetPos.x * 0.42 + vPlanetPos.z * 0.37 + noiseVal.r * 5.2);
+            diffuseColor.rgb *= 1.0 + ripple * 0.045 * waterMask * vDetailFade;
+          }
+          mediump float shoreBand = (1.0 - smoothstep(0.0, 0.075, abs(vTerrainData.z - 0.415))) * unfrozen;
+          if (shoreBand > 0.001) {
+            mediump float surfWave = smoothstep(0.36, 0.86, sin(uTime * 2.1 - vTerrainData.z * 58.0 + noiseVal.g * 6.28318) * 0.5 + 0.5);
+            mediump float foamBreak = smoothstep(0.28, 0.72, noiseVal.r * 0.65 + noiseVal.g * 0.35);
+            mediump float foamMask = shoreBand * (0.30 + 0.70 * surfWave) * foamBreak * 0.68;
+            diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.94, 0.98), foamMask);
+          }
+        }
+
+        // Soft drifting cloud shadows during daytime inside atmosphere (1 texture fetch)
+        if (uDiagNoTexture < 0.5 && uSkyAtmoLight.w > 0.10) {
+          highp vec2 cShadowUv = (vPlanetPos.xy + vec2(vPlanetPos.z * 0.68, -vPlanetPos.z * 0.47)) * 0.0042 + vec2(uTime * 0.0075, uTime * 0.0034);
+          mediump float cShadowSample = texture2D(uNoiseTex, cShadowUv).r;
+          mediump float cShadow = smoothstep(0.47, 0.79, cShadowSample) * clamp((uSkyAtmoLight.w - 0.10) * 1.35, 0.0, 1.0);
+          diffuseColor.rgb *= mix(1.0, 0.76, cShadow);
+        }
+
         if (vDetailFade > 0.001) {
           if (uDiagNoPixelBiome < 0.5 && uDiagNoTexture < 0.5) {
             mediump float mineralLum = mix(0.84, 1.16, noiseVal.r * 0.55 + noiseVal.g * 0.45);
@@ -933,12 +1191,24 @@ export class PlanetTerrainManager {
     if (isLambert) {
       frag = frag.replace(
         '#include <lights_fragment_maps>',
-        `#if defined( RE_IndirectDiffuse )
-          mediump float skyFacing = 0.55 + 0.45 * max(0.0, dot(normalize(vPlanetNormal), normalize(vPlanetUp)));
+        `#include <lights_fragment_maps>
+        #if defined( RE_IndirectDiffuse )
           if (uSkyAtmoLight.w > 0.001) {
-            irradiance += uSkyAtmoLight.rgb * (skyFacing * uSkyAtmoLight.w * 1.45);
+            mediump float skyFacing = 0.55 + 0.45 * max(0.0, dot(normalize(vPlanetNormal), normalize(vPlanetUp)));
+            irradiance += uSkyAtmoLight.rgb * (skyFacing * uSkyAtmoLight.w * 0.55);
           }
-          irradiance = max(irradiance, vec3(0.88, 0.96, 1.10) * skyFacing);
+          if (uHeadlampPos.w > 0.001) {
+            highp vec3 hlVec = vPlanetPos - uHeadlampPos.xyz;
+            highp float hlDistSq = dot(hlVec, hlVec);
+            if (hlDistSq < 1156.0 && hlDistSq > 0.01) {
+              highp float hlDist = sqrt(hlDistSq);
+              mediump vec3 hlDir = hlVec / hlDist;
+              mediump float hlSpot = smoothstep(0.76, 0.95, dot(hlDir, uHeadlampDir));
+              mediump float hlAtten = 1.0 - smoothstep(4.0, 34.0, hlDist);
+              mediump float hlNdotL = max(0.0, dot(normalize(vPlanetNormal), -hlDir));
+              irradiance += vec3(1.0, 0.96, 0.86) * (hlSpot * hlAtten * (0.35 + 0.65 * hlNdotL) * uHeadlampPos.w * 2.2);
+            }
+          }
         #endif`,
       );
     }
@@ -953,11 +1223,6 @@ export class PlanetTerrainManager {
     );
 
     shader.fragmentShader = frag;
-
-    if (isLambert && !this.loggedLambertFragShader) {
-      this.loggedLambertFragShader = true;
-      console.log('[PlanetTerrainManager] Lambert fragmentShader:\n' + shader.fragmentShader);
-    }
   }
 
   public setUseStandardTerrain(enabled: boolean): void {
@@ -1001,7 +1266,11 @@ export class PlanetTerrainManager {
   }
 
   public setAtmosphereVisible(visible: boolean): void {
+    this.atmosphereEnabled = visible;
     this.atmosphereMesh.visible = visible;
+    if (!visible) {
+      this.atmosphereHazeMesh.visible = false;
+    }
   }
 
   public setTerrainShaderDiagnostics(opts: {
@@ -1018,6 +1287,7 @@ export class PlanetTerrainManager {
 
   public setNoReceiveShadow(disabled: boolean): void {
     this.noReceiveShadow = disabled;
+    this.lastCullValid = false;
     this.syncOrbitalMaterial();
     if (disabled) {
       for (let i = 0; i < this.patches.length; i++) {
@@ -1411,6 +1681,7 @@ export class PlanetTerrainManager {
 
   public update(elapsed: number, sunDir?: THREE.Vector3): void {
     this.timeUniform.value = elapsed;
+    this.atmosphereMat.uniforms.uTime.value = elapsed;
     if (sunDir) {
       this.atmosphereMat.uniforms.uSunDir.value.copy(sunDir).normalize();
     }
@@ -1432,6 +1703,9 @@ export class PlanetTerrainManager {
     const camAlt = camDist - this.params.planetRadius;
     const atmo = Math.max(1, this.params.atmosphereHeight);
 
+    this.atmosphereHazeMesh.visible =
+      this.atmosphereEnabled && camDist > this.currentAtmoRadius * 1.03;
+
     const prevOrbital = this.isOrbitalMode;
     if (!this.isOrbitalMode && camAlt > atmo * 2.2) {
       this.isOrbitalMode = true;
@@ -1452,6 +1726,17 @@ export class PlanetTerrainManager {
       for (let i = 0; i < this.patches.length; i++) {
         this.patches[i].mesh.visible = false;
       }
+      this.lastCullValid = false;
+      return;
+    }
+
+    if (
+      this.lastCullValid &&
+      camera &&
+      cameraPos.distanceToSquared(this.lastCullCamPos) < 0.0225 &&
+      shadowRef.distanceToSquared(this.lastCullFocusPos) < 0.0225 &&
+      Math.abs(camera.quaternion.dot(this.lastCullCamQuat)) > 0.999985
+    ) {
       return;
     }
 
@@ -1500,6 +1785,13 @@ export class PlanetTerrainManager {
         }
       }
     }
+
+    if (camera) {
+      this.lastCullCamPos.copy(cameraPos);
+      this.lastCullCamQuat.copy(camera.quaternion);
+      this.lastCullFocusPos.copy(shadowRef);
+      this.lastCullValid = true;
+    }
   }
 
   public updateParams(next: PlanetParams): void {
@@ -1533,8 +1825,12 @@ export class PlanetTerrainManager {
 
   private syncShellScales(): void {
     const { planetRadius, atmosphereHeight } = this.params;
-    const atmoRadius = planetRadius + Math.max(15, atmosphereHeight * 1.15);
+    const atmoRadius = planetRadius + Math.max(24, atmosphereHeight * 1.25);
+    this.currentAtmoRadius = atmoRadius;
     this.atmosphereMesh.scale.setScalar(atmoRadius);
+    this.atmosphereHazeMesh.scale.setScalar(atmoRadius);
+    this.atmosphereMat.uniforms.uRadii.value.set(planetRadius, atmoRadius);
+    this.atmosphereHazeMat.uniforms.uAtmoRadius.value = atmoRadius;
     const moonRadius = planetRadius * MOON_RADIUS_RATIO;
     this.moonMesh.scale.setScalar(moonRadius);
     this.moonMesh.position.set(planetRadius * 2.55, planetRadius * 0.45, 0);
@@ -1909,6 +2205,7 @@ export class PlanetTerrainManager {
 
   private scheduleRebuild(): void {
     this.rebuildPending = true;
+    this.lastCullValid = false;
     this.rebuildPatchIdx = 0;
     this.rebuildOrbFaceIdx = 0;
     this.syncShellScales();
@@ -1931,6 +2228,7 @@ export class PlanetTerrainManager {
     }
 
     this.rebuildPending = false;
+    this.lastCullValid = false;
   }
 
   private rebuildPlanetSync(): void {
@@ -1941,6 +2239,7 @@ export class PlanetTerrainManager {
       this.buildOrbitalFace(f);
     }
     this.rebuildPending = false;
+    this.lastCullValid = false;
     this.syncShellScales();
   }
 
@@ -1959,6 +2258,7 @@ export class PlanetTerrainManager {
     this.unlitTerrainMaterial.dispose();
     this.atmosphereGeo.dispose();
     this.atmosphereMat.dispose();
+    this.atmosphereHazeMat.dispose();
     this.moonGeo.dispose();
     this.moonMat.dispose();
   }

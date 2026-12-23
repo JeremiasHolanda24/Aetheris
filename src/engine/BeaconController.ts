@@ -21,9 +21,9 @@ export class BeaconController {
   private readonly scene: THREE.Scene;
   private readonly moonBeaconDir = new THREE.Vector3(0, 1, 0);
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, isMobileOrSoftware = false) {
     this.scene = scene;
-    this.model = createBeaconModel();
+    this.model = createBeaconModel(isMobileOrSoftware);
     this.scene.add(this.model.group);
   }
 

@@ -143,7 +143,7 @@ export class SpaceBackground {
           vTwinkle = 0.8 + 0.2 * sin(uTime * 1.6 + aPhase);
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mvPosition;
-          gl_PointSize = clamp(aSize * uPixelRatio * (520.0 / max(-mvPosition.z, 120.0)), 1.5, 8.5);
+          gl_PointSize = clamp(aSize * uPixelRatio * (520.0 / max(-mvPosition.z, 120.0)), 1.2, 5.5);
         }
       `,
       fragmentShader: `
@@ -152,10 +152,10 @@ export class SpaceBackground {
         uniform float uSkyVisibility;
 
         void main() {
-          float d = length(gl_PointCoord - vec2(0.5));
-          if (d > 0.5) discard;
-          float a = 1.0 - smoothstep(0.22, 0.5, d);
-          gl_FragColor = vec4(vColor * vTwinkle * uSkyVisibility, a * uSkyVisibility);
+          vec2 p = gl_PointCoord - vec2(0.5);
+          float d2 = dot(p, p);
+          float a = (1.0 - smoothstep(0.048, 0.25, d2)) * uSkyVisibility;
+          gl_FragColor = vec4(vColor * vTwinkle * uSkyVisibility, a);
         }
       `,
       transparent: true,
@@ -167,7 +167,7 @@ export class SpaceBackground {
     });
 
     this.nebulaTexture = createBakedNebulaTexture();
-    this.nebulaGeometry = new THREE.SphereGeometry(1250, 20, 14);
+    this.nebulaGeometry = new THREE.SphereGeometry(1250, 14, 10);
     this.nebulaMaterial = new THREE.MeshBasicMaterial({
       map: this.nebulaTexture,
       transparent: true,

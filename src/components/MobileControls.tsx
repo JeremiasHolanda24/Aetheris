@@ -94,7 +94,25 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
 
     const activeStickPointerRef = useRef<number | null>(null);
     const stickZoneRef = useRef<HTMLDivElement | null>(null);
-    const [puckOffset, setPuckOffset] = useState({ x: 0, y: 0, active: false });
+    const puckRef = useRef<HTMLDivElement | null>(null);
+    const stickActiveRef = useRef(false);
+    const stickMetricsRef = useRef({
+      cx: 0,
+      cy: 0,
+      maxRadius: 48,
+      valid: false,
+    });
+    const lastEmittedStickRef = useRef({ turn: 0, pitch: 0 });
+    const virtualInputRef = useRef<VirtualInputs>({
+      turn: 0,
+      pitch: 0,
+      thrust: 0,
+      boost: false,
+      firing: false,
+      charUp: false,
+      charDown: false,
+      collect: false,
+    });
 
     const [pedalsUi, setPedalsUi] = useState({
       thrust: false,
@@ -105,46 +123,121 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
       collect: false,
     });
 
-    const emitCombinedInputs = useCallback(() => {
-      const { turn, pitch } = stickStateRef.current;
-      const {
-        thrustPressed,
-        boostPressed,
-        brakePressed,
-        charUpPressed,
-        charDownPressed,
-        collectPressed,
-      } = pedalStateRef.current;
+    const applyStickVisual = useCallback(
+      (dx: number, dy: number, active: boolean) => {
+        const puck = puckRef.current;
+        if (puck) {
+          puck.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
+        }
+        if (stickActiveRef.current === active) return;
+        stickActiveRef.current = active;
 
-      let pedalThrust = 0;
-      if (thrustPressed || boostPressed) pedalThrust += 1;
-      if (brakePressed) pedalThrust -= 0.5;
+        const zone = stickZoneRef.current;
+        if (zone) {
+          zone.classList.toggle('bg-[#090c16]/80', active);
+          zone.classList.toggle('border-amber-400/50', active);
+          zone.classList.toggle('bg-[#090c16]/65', !active);
+          zone.classList.toggle('border-white/15', !active);
+        }
+        if (puck) {
+          puck.classList.toggle('bg-amber-500', active);
+          puck.classList.toggle('border-amber-200', active);
+          puck.classList.toggle('text-slate-950', active);
+          puck.classList.toggle('bg-slate-800/90', !active);
+          puck.classList.toggle('border-white/30', !active);
+          puck.classList.toggle('text-slate-200', !active);
+        }
+      },
+      [],
+    );
 
-      onVirtualInputChange({
-        turn,
-        pitch,
-        thrust: Math.max(-0.5, Math.min(1, pedalThrust)),
-        boost: boostPressed,
-        firing: false,
-        charUp: charUpPressed,
-        charDown: charDownPressed,
-        collect: collectPressed,
+    const measureStickMetrics = useCallback(() => {
+      const el = stickZoneRef.current;
+      if (!el) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return false;
+      stickMetricsRef.current.cx = rect.left + rect.width * 0.5;
+      stickMetricsRef.current.cy = rect.top + rect.height * 0.5;
+      stickMetricsRef.current.maxRadius = rect.width * 0.38;
+      stickMetricsRef.current.valid = true;
+      return true;
+    }, []);
+
+    const emitCombinedInputs = useCallback(
+      (force = false) => {
+        const { turn, pitch } = stickStateRef.current;
+        if (!force) {
+          const prev = lastEmittedStickRef.current;
+          const snappedToEdge =
+            (turn === 0 && prev.turn !== 0) ||
+            (pitch === 0 && prev.pitch !== 0) ||
+            (Math.abs(turn) === 1 && Math.abs(prev.turn) !== 1) ||
+            (Math.abs(pitch) === 1 && Math.abs(prev.pitch) !== 1);
+          if (
+            !snappedToEdge &&
+            Math.abs(turn - prev.turn) < 0.005 &&
+            Math.abs(pitch - prev.pitch) < 0.005
+          ) {
+            return;
+          }
+        }
+        lastEmittedStickRef.current.turn = turn;
+        lastEmittedStickRef.current.pitch = pitch;
+
+        const {
+          thrustPressed,
+          boostPressed,
+          brakePressed,
+          charUpPressed,
+          charDownPressed,
+          collectPressed,
+        } = pedalStateRef.current;
+
+        let pedalThrust = 0;
+        if (thrustPressed || boostPressed) pedalThrust += 1;
+        if (brakePressed) pedalThrust -= 0.5;
+
+        const out = virtualInputRef.current;
+        out.turn = turn;
+        out.pitch = pitch;
+        out.thrust = Math.max(-0.5, Math.min(1, pedalThrust));
+        out.boost = boostPressed;
+        out.firing = false;
+        out.charUp = charUpPressed;
+        out.charDown = charDownPressed;
+        out.collect = collectPressed;
+        onVirtualInputChange(out);
+      },
+      [onVirtualInputChange],
+    );
+
+    useEffect(() => {
+      const invalidateStick = () => {
+        stickMetricsRef.current.valid = false;
+      };
+      window.addEventListener('resize', invalidateStick, { passive: true });
+      window.addEventListener('orientationchange', invalidateStick, {
+        passive: true,
       });
-    }, [onVirtualInputChange]);
+      return () => {
+        window.removeEventListener('resize', invalidateStick);
+        window.removeEventListener('orientationchange', invalidateStick);
+      };
+    }, []);
 
     useEffect(() => {
       if (!visible) {
-        stickStateRef.current = { turn: 0, pitch: 0 };
-        pedalStateRef.current = {
-          thrustPressed: false,
-          boostPressed: false,
-          brakePressed: false,
-          charUpPressed: false,
-          charDownPressed: false,
-          collectPressed: false,
-        };
+        stickStateRef.current.turn = 0;
+        stickStateRef.current.pitch = 0;
+        pedalStateRef.current.thrustPressed = false;
+        pedalStateRef.current.boostPressed = false;
+        pedalStateRef.current.brakePressed = false;
+        pedalStateRef.current.charUpPressed = false;
+        pedalStateRef.current.charDownPressed = false;
+        pedalStateRef.current.collectPressed = false;
         activeStickPointerRef.current = null;
-        setPuckOffset({ x: 0, y: 0, active: false });
+        stickMetricsRef.current.valid = false;
+        applyStickVisual(0, 0, false);
         setPedalsUi({
           thrust: false,
           boost: false,
@@ -153,33 +246,21 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
           charDown: false,
           collect: false,
         });
-        onVirtualInputChange({
-          turn: 0,
-          pitch: 0,
-          thrust: 0,
-          boost: false,
-          firing: false,
-          charUp: false,
-          charDown: false,
-          collect: false,
-        });
+        emitCombinedInputs(true);
       }
-    }, [visible, onVirtualInputChange]);
+    }, [visible, applyStickVisual, emitCombinedInputs]);
 
     const updateStickFromPointer = (clientX: number, clientY: number) => {
-      const el = stickZoneRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const cx = rect.left + rect.width * 0.5;
-      const cy = rect.top + rect.height * 0.5;
-      const maxRadius = rect.width * 0.38;
+      const metrics = stickMetricsRef.current;
+      if (!metrics.valid && !measureStickMetrics()) return;
+      const { cx, cy, maxRadius } = metrics;
 
       let dx = clientX - cx;
       let dy = clientY - cy;
-      const dist = Math.hypot(dx, dy);
+      const distSq = dx * dx + dy * dy;
 
-      if (dist > maxRadius && dist > 0) {
-        const scale = maxRadius / dist;
+      if (distSq > maxRadius * maxRadius) {
+        const scale = maxRadius / Math.sqrt(distSq);
         dx *= scale;
         dy *= scale;
       }
@@ -202,9 +283,10 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
           : (Math.sign(rawPitch) * (Math.abs(rawPitch) - deadzone)) /
             (1 - deadzone);
 
-      stickStateRef.current = { turn, pitch };
-      setPuckOffset({ x: dx, y: dy, active: true });
-      emitCombinedInputs();
+      stickStateRef.current.turn = turn;
+      stickStateRef.current.pitch = pitch;
+      applyStickVisual(dx, dy, true);
+      emitCombinedInputs(false);
     };
 
     const handleStickPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -212,6 +294,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
       activeStickPointerRef.current = e.pointerId;
+      measureStickMetrics();
       updateStickFromPointer(e.clientX, e.clientY);
     };
 
@@ -225,9 +308,10 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
       if (activeStickPointerRef.current !== e.pointerId) return;
       e.preventDefault();
       activeStickPointerRef.current = null;
-      stickStateRef.current = { turn: 0, pitch: 0 };
-      setPuckOffset({ x: 0, y: 0, active: false });
-      emitCombinedInputs();
+      stickStateRef.current.turn = 0;
+      stickStateRef.current.pitch = 0;
+      applyStickVisual(0, 0, false);
+      emitCombinedInputs(true);
     };
 
     const setPedal = (
@@ -249,7 +333,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
         charDown: pedalStateRef.current.charDownPressed,
         collect: pedalStateRef.current.collectPressed,
       });
-      emitCombinedInputs();
+      emitCombinedInputs(true);
     };
 
     return (
@@ -304,11 +388,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                 marginLeft: 'env(safe-area-inset-left)',
                 marginBottom: 'env(safe-area-inset-bottom)',
               }}
-              className={`pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border transition-colors flex items-center justify-center ${
-                puckOffset.active
-                  ? 'bg-[#090c16]/80 border-amber-400/50'
-                  : 'bg-[#090c16]/65 border-white/15'
-              }`}
+              className="pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border flex items-center justify-center bg-[#090c16]/65 border-white/15"
               aria-label={
                 playerMode === 'character'
                   ? 'Analógico de movimento'
@@ -331,13 +411,11 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
               </span>
 
               <div
-                className={`w-13 h-13 rounded-full border-2 shadow-lg pointer-events-none flex items-center justify-center ${
-                  puckOffset.active
-                    ? 'bg-amber-500 border-amber-200 text-slate-950'
-                    : 'bg-slate-800/90 border-white/30 text-slate-200'
-                }`}
+                ref={puckRef}
+                className="w-13 h-13 rounded-full border-2 pointer-events-none flex items-center justify-center bg-slate-800/90 border-white/30 text-slate-200"
                 style={{
-                  transform: `translate3d(${puckOffset.x}px, ${puckOffset.y}px, 0)`,
+                  transform: 'translate3d(0px, 0px, 0)',
+                  willChange: 'transform',
                 }}
               >
                 <div className="w-2.5 h-2.5 rounded-full bg-current opacity-80" />
@@ -365,7 +443,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           onInteractStation();
                         }}
                         style={{ touchAction: 'none' }}
-                        className="min-w-[88px] h-11 px-3 rounded-xl border-2 flex items-center justify-center gap-1.5 transition-all active:scale-95 cursor-pointer bg-violet-500 text-white border-violet-200 font-bold shadow-[0_0_16px_rgba(139,92,246,0.45)]"
+                        className="min-w-[88px] h-11 px-3 rounded-xl border-2 flex items-center justify-center gap-1.5 transition-transform active:scale-95 cursor-pointer bg-violet-500 text-white border-violet-200 font-bold"
                         aria-label={`Usar ${stationInteractLabel || 'terminal da estação'}`}
                       >
                         <Store className="w-3.5 h-3.5" />
@@ -397,7 +475,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         }}
                         onPointerCancel={() => setPedal('collectPressed', false)}
                         style={{ touchAction: 'none' }}
-                        className={`min-w-[82px] h-11 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                        className={`min-w-[82px] h-11 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
                           pedalsUi.collect
                             ? 'bg-cyan-400 text-slate-950 border-cyan-100 font-bold'
                             : 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60 font-semibold'
@@ -419,7 +497,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleLanding();
                       }}
                       style={{ touchAction: 'none' }}
-                      className="min-w-[74px] h-10 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer bg-amber-500/90 text-slate-950 border-amber-200 font-bold"
+                      className="min-w-[74px] h-10 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer bg-amber-500/90 text-slate-950 border-amber-200 font-bold"
                       aria-label="Entrar na nave e decolar"
                     >
                       <ArrowUpFromLine className="w-3.5 h-3.5" />
@@ -436,7 +514,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleCharacterCamera();
                       }}
                       style={{ touchAction: 'none' }}
-                      className="min-w-[74px] h-10 px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer bg-[#090c16]/85 text-slate-100 border-white/20"
+                      className="min-w-[74px] h-10 px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer bg-[#090c16]/85 text-slate-100 border-white/20"
                       aria-label="Alternar câmera 1ª ou 3ª pessoa"
                     >
                       <Eye className="w-3.5 h-3.5 text-sky-400" />
@@ -453,7 +531,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleDampeners();
                       }}
                       style={{ touchAction: 'none' }}
-                      className={`min-w-[74px] h-10 px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                      className={`min-w-[74px] h-10 px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
                         dampenersEnabled
                           ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
                           : 'bg-[#090c16]/85 text-slate-400 border-white/15'
@@ -477,7 +555,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           onToggleJetpack();
                         }}
                         style={{ touchAction: 'none' }}
-                        className={`w-16 h-12 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer ${
+                        className={`w-16 h-12 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
                           jetpackEnabled
                             ? 'bg-sky-400 text-slate-950 border-sky-200 font-bold'
                             : 'bg-[#090c16]/85 text-slate-200 border-white/20'
@@ -586,7 +664,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           onToggleLanding();
                         }}
                         style={{ touchAction: 'none' }}
-                        className={`min-w-[74px] h-11 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-all active:scale-95 cursor-pointer ${
+                        className={`min-w-[74px] h-11 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
                           landingState === 'landing'
                             ? 'bg-rose-500/90 text-white border-rose-200 font-bold'
                             : landingState === 'landed'
@@ -626,9 +704,9 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleTargetLock();
                       }}
                       style={{ touchAction: 'none' }}
-                      className={`w-16 h-16 sm:w-18 sm:h-18 rounded-full border-2 flex flex-col items-center justify-center gap-0.5 transition-all active:scale-95 cursor-pointer ${
+                      className={`w-16 h-16 sm:w-18 sm:h-18 rounded-full border-2 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
                         targetLocked
-                          ? 'bg-amber-500 text-slate-950 border-amber-200 font-bold shadow-[0_0_16px_rgba(245,158,11,0.45)]'
+                          ? 'bg-amber-500 text-slate-950 border-amber-200 font-bold'
                           : 'bg-[#090c16]/85 text-amber-300 border-amber-400/50'
                       }`}
                       aria-label="Travar Alvo"

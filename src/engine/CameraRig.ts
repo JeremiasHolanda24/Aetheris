@@ -27,6 +27,8 @@ const _stationDirLocal = new THREE.Vector3();
 const _stationOrbitFocusLocal = new THREE.Vector3();
 const _stationOrbitCamLocal = new THREE.Vector3();
 const _orbitOffset = new THREE.Vector3();
+const _shipRight = new THREE.Vector3();
+const _radialDir = new THREE.Vector3();
 
 /**
  * Manages PerspectiveCamera, OrbitControls, ship chase/cockpit/orbit views,
@@ -351,6 +353,71 @@ export class CameraRig {
         : 60 + speedRatio * 10 + reentryIntensity * 4.5;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
+      this.camera.updateProjectionMatrix();
+    }
+  }
+
+  public updateTitleShowcase(
+    dt: number,
+    elapsed: number,
+    shipPos: THREE.Vector3,
+    shipQuat: THREE.Quaternion,
+    planetManager: PlanetTerrainManager,
+  ): void {
+    if (this.camera.near !== 0.6) {
+      this.camera.near = 0.6;
+      this.camera.updateProjectionMatrix();
+    }
+    this.controls.enabled = false;
+
+    _shipForward.set(0, 0, -1).applyQuaternion(shipQuat).normalize();
+    _shipUp.set(0, 1, 0).applyQuaternion(shipQuat).normalize();
+    _shipRight.crossVectors(_shipForward, _shipUp).normalize();
+
+    const angle = -0.62 + Math.sin(elapsed * 0.14) * 0.34;
+    const cosA = Math.cos(angle);
+    const sinA = Math.sin(angle);
+    const radius = 13.8;
+    const height = 3.1 + Math.sin(elapsed * 0.22) * 0.35;
+
+    _camOffset
+      .copy(_shipForward)
+      .multiplyScalar(cosA * radius)
+      .addScaledVector(_shipRight, sinA * radius);
+
+    _desiredCamPos
+      .copy(shipPos)
+      .add(_camOffset)
+      .addScaledVector(_shipUp, height);
+
+    const camDist = _desiredCamPos.length();
+    if (camDist > 0.001) {
+      _radialDir.copy(_desiredCamPos).divideScalar(camDist);
+      const minSurfaceR =
+        planetManager.getRenderedSurfaceRadiusAt(
+          _radialDir.x,
+          _radialDir.y,
+          _radialDir.z,
+        ) + 1.8;
+      if (camDist < minSurfaceR) {
+        _desiredCamPos.copy(_radialDir).multiplyScalar(minSurfaceR);
+      }
+    }
+
+    _desiredLookAt
+      .copy(shipPos)
+      .addScaledVector(_shipRight, -2.6)
+      .addScaledVector(_shipForward, 1.4)
+      .addScaledVector(_shipUp, 1.15);
+
+    this.camera.position.copy(_desiredCamPos);
+    _camUp.copy(_shipUp);
+    this.camera.up.copy(_camUp);
+    _currentLookAt.copy(_desiredLookAt);
+    this.camera.lookAt(_currentLookAt);
+
+    if (Math.abs(this.camera.fov - 58) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 58, 5, dt);
       this.camera.updateProjectionMatrix();
     }
   }

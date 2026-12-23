@@ -1141,11 +1141,15 @@ export class SpaceStationManager {
     }
 
     _tangB.crossVectors(_moonAxis, _tangA).normalize();
-    if (_tangB.y < 0) {
+    if (_tangB.dot(_landDir) < 0) {
       _tangB.negate();
     }
 
-    const tiltRad = THREE.MathUtils.degToRad(20);
+    // Keep 20 deg tilt normally; raise just enough to stay above starting horizon when _landDir is close to _moonAxis
+    const baseTiltRad = THREE.MathUtils.degToRad(20);
+    const tangBDotLand = Math.max(0.001, _tangB.dot(_landDir));
+    const minHorizonSin = Math.min(0.95, 0.28 / tangBDotLand);
+    const tiltRad = Math.max(baseTiltRad, Math.asin(minHorizonSin));
     _stationUp
       .copy(_tangA)
       .multiplyScalar(Math.cos(tiltRad))

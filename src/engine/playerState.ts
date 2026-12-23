@@ -117,6 +117,19 @@ export interface PlayerStateSnapshot {
   upgrades: PlayerUpgrades;
 }
 
+export interface SavedGameSummary {
+  credits: number;
+  fuel: number;
+  maxFuel: number;
+  hull: number;
+  maxHull: number;
+  inventoryCount: number;
+  inventoryCapacity: number;
+  upgradesCount: number;
+  reputationTitle: string;
+  stationDiscovered: boolean;
+}
+
 interface StoredPlayerPayload {
   version: number;
   credits: number;
@@ -885,5 +898,88 @@ export class PlayerState {
     } catch {
       // Ignore corrupted localStorage payloads
     }
+  }
+}
+
+export function readSavedPlayerSummary(): SavedGameSummary | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(PLAYER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (
+      !isRecord(parsed) ||
+      (parsed.version !== 1 && parsed.version !== SAVE_SCHEMA_VERSION)
+    ) {
+      return null;
+    }
+
+    const upgrades = createDefaultUpgrades();
+    if (isRecord(parsed.upgrades)) {
+      upgrades.tankLevel = clampNonNegInt(
+        parsed.upgrades.tankLevel,
+        UPGRADE_DEFS.tankLevel.maxLevel,
+      );
+      upgrades.hullLevel = clampNonNegInt(
+        parsed.upgrades.hullLevel,
+        UPGRADE_DEFS.hullLevel.maxLevel,
+      );
+      upgrades.cargoLevel = clampNonNegInt(parsed.upgrades.cargoLevel, 10);
+      upgrades.turboLevel = clampNonNegInt(
+        parsed.upgrades.turboLevel,
+        UPGRADE_DEFS.turboLevel.maxLevel,
+      );
+      upgrades.engineLevel = clampNonNegInt(
+        parsed.upgrades.engineLevel,
+        UPGRADE_DEFS.engineLevel.maxLevel,
+      );
+      upgrades.collectorLevel = clampNonNegInt(
+        parsed.upgrades.collectorLevel,
+        UPGRADE_DEFS.collectorLevel.maxLevel,
+      );
+      upgrades.sonarLevel = clampNonNegInt(
+        parsed.upgrades.sonarLevel,
+        UPGRADE_DEFS.sonarLevel.maxLevel,
+      );
+    }
+
+    const maxFuel = getMaxFuel(upgrades);
+    const inventoryCapacity = getInventoryCapacity(upgrades);
+    let inventoryCount = 0;
+    if (isRecord(parsed.inventory)) {
+      let remaining = inventoryCapacity;
+      for (let i = 0; i < RESOURCE_ORDER.length; i++) {
+        const id = RESOURCE_ORDER[i];
+        const val = clampNonNegInt(parsed.inventory[id], remaining);
+        inventoryCount += val;
+        remaining -= val;
+      }
+    }
+
+    const repPoints = clampNonNegInt(parsed.reputationPoints, 999_999);
+    const repLevel = getReputationLevel(repPoints);
+    const upgradesCount =
+      upgrades.tankLevel +
+      upgrades.hullLevel +
+      upgrades.cargoLevel +
+      upgrades.turboLevel +
+      upgrades.engineLevel +
+      upgrades.collectorLevel +
+      upgrades.sonarLevel;
+
+    return {
+      credits: clampNonNegInt(parsed.credits, 99_999_999),
+      fuel: clampFinite(parsed.fuel, 0, maxFuel, maxFuel),
+      maxFuel,
+      hull: clampFinite(parsed.hull, 1, MAX_HULL, MAX_HULL),
+      maxHull: MAX_HULL,
+      inventoryCount,
+      inventoryCapacity,
+      upgradesCount,
+      reputationTitle: getReputationTitle(repLevel),
+      stationDiscovered: Boolean(parsed.stationDiscovered),
+    };
+  } catch {
+    return null;
   }
 }

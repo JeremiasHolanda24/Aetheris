@@ -31,7 +31,7 @@ import {
   TelemetrySnapshot,
 } from '../types/simulation';
 import { BeaconController } from './BeaconController';
-import { getBiomeName } from './biomes';
+import { BiomeSample, getBiomeName, sampleBiome } from './biomes';
 import { CameraRig } from './CameraRig';
 import { CharacterController } from './CharacterController';
 import {
@@ -71,7 +71,11 @@ import {
 } from './OffScreenIndicator';
 import { ParticleSystem } from './ParticleSystem';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
-import { PlayerState } from './playerState';
+import {
+  PlayerState,
+  readSavedPlayerSummary,
+  SavedGameSummary,
+} from './playerState';
 import {
   POI_COLORS,
   POI_LABELS,
@@ -91,7 +95,7 @@ import {
 import { getPlanetTerrainHeight } from './terrainMath';
 import { WeaponsSystem } from './WeaponsSystem';
 
-export type { StationTestSpot, VirtualInputs };
+export type { SavedGameSummary, StationTestSpot, VirtualInputs };
 
 // Pre-allocated math helpers outside render loop (Zero GC)
 const _shipForward = new THREE.Vector3();
@@ -120,11 +124,29 @@ const _poiTangA = new THREE.Vector3();
 const _poiTangB = new THREE.Vector3();
 
 const _spaceBgColor = new THREE.Color(0x03040a);
-const _dayAtmoBgColor = new THREE.Color(0x0e2547);
-const _nightAtmoBgColor = new THREE.Color(0x040712);
+const _dayAtmoBgColor = new THREE.Color(0x1e2c3d);
+const _nightAtmoBgColor = new THREE.Color(0x0a1326);
 const _sunsetAtmoBgColor = new THREE.Color(0x3a1e32);
+const _horizonDayFogColor = new THREE.Color(0x88a8c4);
+const _fogBiomeIceColor = new THREE.Color(0xb6cfe4);
+const _fogBiomeDesertColor = new THREE.Color(0xd2b38c);
+const _fogBiomeForestColor = new THREE.Color(0x7ba1b2);
+const _fogBiomeTargetColor = new THREE.Color(0x88a8c4);
+const _fogBiomeCurrentColor = new THREE.Color(0x88a8c4);
+const _fogBiomeSample: BiomeSample = { biome: 'ocean', T: 0.5, M: 0.5 };
+const _horizonSunsetFogColor = new THREE.Color(0xc47e5c);
+const _horizonNightFogColor = new THREE.Color(0x16284a);
+const _horizonFogMixColor = new THREE.Color();
 const _daySunColor = new THREE.Color(0xfff1d6);
 const _sunsetSunColor = new THREE.Color(0xff9f5a);
+const _hemiSpaceSkyColor = new THREE.Color(0xa5beff);
+const _hemiSpaceGroundColor = new THREE.Color(0x3a4663);
+const _hemiNightSkyColor = new THREE.Color(0x9cb8f8);
+const _hemiNightGroundColor = new THREE.Color(0x445270);
+const _hemiDaySkyColor = new THREE.Color(0xd8e8ff);
+const _hemiDayGroundColor = new THREE.Color(0x5c6878);
+const _hemiSkyTmpColor = new THREE.Color();
+const _hemiGroundTmpColor = new THREE.Color();
 const _skyAtmoDayColor = new THREE.Color(0x60a5fa);
 const _skyAtmoSunsetColor = new THREE.Color(0xfb923c);
 const _skyAtmoNightColor = new THREE.Color(0x1e293b);
@@ -384,6 +406,17 @@ const DESCENT_BENCHMARK_STEPS: DescentStepDef[] = [
 
 export interface FlightEngineCallbacks {
   onTelemetry: (snapshot: TelemetrySnapshot) => void;
+  onFastTelemetry?: (
+    speed: number,
+    altitude: number,
+    inSpace: boolean,
+    atmospherePct: number,
+    isBoosting: boolean,
+    turboCharge: number,
+    turboExhausted: boolean,
+    fps: number,
+    playerMode: PlayerMode,
+  ) => void;
   onFuelHullFrame?: (
     fuel: number,
     maxFuel: number,
@@ -451,11 +484,11 @@ export class FlightEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private fog: THREE.FogExp2;
-  private envRT: THREE.WebGLRenderTarget;
+  private envRT: THREE.WebGLRenderTarget | null = null;
 
   private hemiLight: THREE.HemisphereLight;
   private keyLight: THREE.DirectionalLight;
-  private rimLight: THREE.DirectionalLight;
+  private rimLight: THREE.DirectionalLight | null;
   private shipModel: ShipModelHandle;
   private planetManager: PlanetTerrainManager;
   private spaceBackground: SpaceBackground;
@@ -498,6 +531,7 @@ export class FlightEngine {
   private isThrusting = false;
   private isBoosting = false;
   private sunPhaseOffset = 0;
+  private titleScreenActive = true;
   private simulationPaused = false;
   private nearStationInteract = false;
   private stationInteractKiosk: StationKioskId = 'merchant';
@@ -627,6 +661,26 @@ export class FlightEngine {
   private frameId = 0;
   private disposed = false;
   private lastTelemetryEmit = -1;
+  private lastFogBiomeCheck = -1;
+  private lastFastTelemetryEmit = -1;
+  private lastTelePlayerMode: PlayerMode | '' = '';
+  private lastTeleCharCam: CharacterCameraMode | '' = '';
+  private lastTeleJetpack = false;
+  private lastTeleDampeners = false;
+  private lastTeleLandingState = '';
+  private lastTeleCanLand = false;
+  private lastTeleCollectAvail = false;
+  private lastTeleCollectLabel = '';
+  private lastTeleNearStation = false;
+  private lastTeleStationKiosk = '';
+  private lastTeleStationLabel = '';
+  private lastTeleWaypoints = -1;
+  private lastTeleQuality = -1;
+  private lastTeleTargetLocked = false;
+  private lastTeleCredits = -1;
+  private lastTeleInvCount = -1;
+  private lastTeleMissionSeed = -1;
+  private lastTeleCompletedCount = -1;
   private lastViewportW = 1;
   private lastViewportH = 1;
   private avgFpsDt = 1 / 60;
@@ -834,11 +888,16 @@ export class FlightEngine {
     this.fog = new THREE.FogExp2(0x0e2547, 0.0017);
     this.scene.fog = this.fog;
 
-    // 3. Studio RoomEnvironment map
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
-    this.scene.environment = this.envRT.texture;
-    pmrem.dispose();
+    // 3. Studio RoomEnvironment map (desktop only; mobile uses MeshLambertMaterial across scene)
+    if (!this.isSoftwareGl && !this.isMobileDevice) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      this.envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
+      this.scene.environment = this.envRT.texture;
+      pmrem.dispose();
+    } else {
+      this.envRT = null;
+      this.scene.environment = null;
+    }
 
     // 4. CameraRig
     this.cameraRig = new CameraRig(
@@ -872,9 +931,13 @@ export class FlightEngine {
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    this.rimLight = new THREE.DirectionalLight(0x6366f1, 0.25);
-    this.rimLight.position.set(-240, -140, -220);
-    this.scene.add(this.rimLight);
+    if (!this.isSoftwareGl && !this.isMobileDevice) {
+      this.rimLight = new THREE.DirectionalLight(0x6366f1, 0.25);
+      this.rimLight.position.set(-240, -140, -220);
+      this.scene.add(this.rimLight);
+    } else {
+      this.rimLight = null;
+    }
 
     // 6. Subsystems
     const lowSpec = this.isSoftwareGl || this.isMobileDevice;
@@ -901,7 +964,7 @@ export class FlightEngine {
     this.physics = new FlightPhysics(this.scene, this.shipModel);
     this.character = new CharacterController(this.scene, lowSpec);
     this.character.root.userData.perfTag = 'nave';
-    this.beaconController = new BeaconController(this.scene);
+    this.beaconController = new BeaconController(this.scene, lowSpec);
     this.beaconController.model.group.userData.perfTag = 'alvo';
 
     this.weaponsSystem = new WeaponsSystem(this.scene, this.soundEngine);
@@ -999,6 +1062,15 @@ export class FlightEngine {
       'surface',
       this.physics.shipRoot.position,
       this.config.planet,
+      this.planetManager,
+    );
+
+    this.inputController.setEnabled(false);
+    this.cameraRig.updateTitleShowcase(
+      0.016,
+      0,
+      this.physics.shipRoot.position,
+      this.physics.shipQuat,
       this.planetManager,
     );
 
@@ -1101,7 +1173,11 @@ export class FlightEngine {
   }
 
   public setSettingsPanelOpen(open: boolean): void {
+    const wasOpen = this.settingsPanelOpen;
     this.settingsPanelOpen = open;
+    if (open && !wasOpen) {
+      this.lastTelemetryEmit = -1;
+    }
   }
 
   public setSimulationPaused(paused: boolean): void {
@@ -1116,6 +1192,93 @@ export class FlightEngine {
     } else {
       this.timer.reset();
     }
+  }
+
+  public isTitleScreenActive(): boolean {
+    return this.titleScreenActive;
+  }
+
+  public getSavedGameSummary(): SavedGameSummary | null {
+    return readSavedPlayerSummary();
+  }
+
+  public startFromTitleScreen(mode: 'continue' | 'new'): void {
+    this.soundEngine.unlock();
+    const hadSave = Boolean(readSavedPlayerSummary());
+
+    this.titleScreenActive = false;
+    this.inputController.setEnabled(true);
+    this.inputController.releaseAllInputs();
+    this.wantsFire = false;
+    this.isThrusting = false;
+    this.isBoosting = false;
+
+    if (mode === 'new') {
+      this.resetNewGame(hadSave);
+      this.playerState.save();
+    } else if (this.playerState.dirty) {
+      this.playerState.save();
+    }
+
+    const focusPos =
+      this.playerMode === 'character'
+        ? this.character.root.position
+        : this.physics.shipRoot.position;
+    this.cameraRig.setMode(this.config.cameraMode, focusPos);
+    this.timer.reset();
+
+    this.lastEmittedFuelPct = -1;
+    this.lastEmittedHullPct = -1;
+    this.lastTelemetryEmit = -1;
+    this.emitFuelHullIfChanged();
+    this.emitTelemetry();
+  }
+
+  public enterTitleScreen(): void {
+    if (this.benchmarkActive || this.descentBenchmarkActive) {
+      this.cancelBenchmark();
+    }
+    if (this.playerState.dirty) {
+      this.playerState.save();
+    }
+    this.titleScreenActive = true;
+    this.inputController.setEnabled(false);
+    this.inputController.releaseAllInputs();
+    this.wantsFire = false;
+    this.isThrusting = false;
+    this.isBoosting = false;
+
+    if (this.shipIndicatorHadActive) {
+      this.shipIndicator.active = false;
+      this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+      this.shipIndicatorHadActive = false;
+    }
+    if (this.stationIndicatorHadActive) {
+      this.stationIndicator.active = false;
+      this.stationIndicator.sonarFlash = 0;
+      this.stationIndicator.alpha = 0;
+      this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+      this.stationIndicatorHadActive = false;
+    }
+    if (this.sonarMarkersHadActive) {
+      for (let i = 0; i < this.sonarMarkers.length; i++) {
+        this.sonarMarkers[i].active = false;
+      }
+      this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+      this.sonarMarkersHadActive = false;
+    }
+    if (this.missionMarkerHadActive) {
+      this.missionMarker.active = false;
+      this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+      this.missionMarkerHadActive = false;
+    }
+    if (this.prevStationPromptVisible) {
+      this.prevStationPromptVisible = false;
+      this.stationPromptOut.visible = false;
+      this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
+    }
+    this.resetCollectState();
+    this.callbacks.onCollectHudFrame?.(this.collectHudState);
   }
 
   private getTargetPixelRatio(): number {
@@ -1260,7 +1423,7 @@ export class FlightEngine {
       this.hemiLight.visible = !flags.terrainNoSkyAtmo;
       this.scene.environment = flags.terrainNoSkyAtmo
         ? null
-        : this.envRT.texture;
+        : (this.envRT?.texture ?? null);
     }
     if (flags.noSpaceBackdrop !== prev.noSpaceBackdrop) {
       this.spaceBackground.root.visible = !flags.noSpaceBackdrop;
@@ -1383,10 +1546,13 @@ export class FlightEngine {
         obj.visible = true;
       });
       this.scene.fog = this.fog;
-      this.scene.environment = this.envRT.texture;
+      this.scene.environment = this.envRT?.texture ?? null;
 
       try {
-        if (typeof this.renderer.compileAsync === 'function') {
+        if (
+          typeof this.renderer.compileAsync === 'function' &&
+          this.renderer.extensions.has('KHR_parallel_shader_compile')
+        ) {
           await this.renderer.compileAsync(this.scene, this.cameraRig.camera);
         } else {
           this.renderer.compile(this.scene, this.cameraRig.camera);
@@ -2809,7 +2975,7 @@ export class FlightEngine {
     }
   }
 
-  public resetNewGame(): void {
+  public resetNewGame(showToast = true): void {
     this.playerState.resetNewGame();
     this.poiManager.resetAllPois();
     this.reserveToastShown = false;
@@ -2821,10 +2987,12 @@ export class FlightEngine {
     this.landOnSurface();
     this.lastLandingDir.copy(this.physics.landing.landedDir);
     this.lastLandingBody = this.physics.landing.landedBody;
-    this.callbacks.onHudToast?.({
-      text: 'Novo jogo iniciado · Progresso zerado',
-      tone: 'info',
-    });
+    if (showToast) {
+      this.callbacks.onHudToast?.({
+        text: 'Novo jogo iniciado · Progresso zerado',
+        tone: 'info',
+      });
+    }
     this.emitFuelHullIfChanged();
     this.emitTelemetry();
   }
@@ -3525,7 +3693,14 @@ export class FlightEngine {
     let physAtmoRatio = this.physics.atmospherePct / 100;
     let isThrustInput = false;
 
-    if (this.benchmarkActive) {
+    if (this.titleScreenActive) {
+      this.wantsFire = false;
+      this.isThrusting = false;
+      this.isBoosting = false;
+      isThrustInput = false;
+      physSpeed = 0;
+      physThrustPower = 0;
+    } else if (this.benchmarkActive) {
       this.wantsFire = false;
       this.isThrusting = false;
       this.isBoosting = false;
@@ -3730,25 +3905,44 @@ export class FlightEngine {
       }
     }
 
-    const focusPos =
-      this.playerMode === 'character'
+    const focusPos = this.titleScreenActive
+      ? this.physics.shipRoot.position
+      : this.playerMode === 'character'
         ? this.character.root.position
         : this.physics.shipRoot.position;
 
-    _wreckSmokeSources.count = this.descentBenchmarkActive
-      ? 0
-      : this.poiManager.fillNearbyWreckSmokeSources(
-          focusPos,
-          elapsed,
-          150,
-          _wreckSmokeCoords,
-          _wreckSmokeNormals,
-          _wreckSmokeIds,
-          4,
-        );
+    _wreckSmokeSources.count =
+      this.descentBenchmarkActive || this.titleScreenActive
+        ? 0
+        : this.poiManager.fillNearbyWreckSmokeSources(
+            focusPos,
+            elapsed,
+            150,
+            _wreckSmokeCoords,
+            _wreckSmokeNormals,
+            _wreckSmokeIds,
+            4,
+          );
 
     tMark = performance.now();
-    this.soundEngine.updateAtmosphereEntry(this.physics.reentryIntensity);
+    this.soundEngine.updateAtmosphereEntry(
+      this.titleScreenActive ? 0 : this.physics.reentryIntensity,
+    );
+    if (this.titleScreenActive) {
+      this.soundEngine.updateThrusters(0, false, false);
+    } else if (isCharMode) {
+      this.soundEngine.updateThrusters(
+        this.character.jetpackEnabled ? this.character.jetpackThrust : 0,
+        false,
+        true,
+      );
+    } else {
+      this.soundEngine.updateThrusters(
+        isThrustInput || this.isBoosting ? physThrustPower : 0,
+        this.isBoosting,
+        false,
+      );
+    }
     this.particleSystem.update(dt, {
       shipPos: this.physics.shipRoot.position,
       shipQuat: this.physics.shipQuat,
@@ -3759,7 +3953,9 @@ export class FlightEngine {
       thrustPower: physThrustPower,
       atmoRatio: physAtmoRatio,
       speed: physSpeed,
-      reentryIntensity: this.physics.reentryIntensity,
+      reentryIntensity: this.titleScreenActive
+        ? 0
+        : this.physics.reentryIntensity,
       particleRatio: this.particleRatio,
       disableReentryParticles: this.diagnostics.noReentryParticles,
       wreckSmoke: _wreckSmokeSources,
@@ -3771,11 +3967,12 @@ export class FlightEngine {
     this.keyLight.target.position.copy(focusPos);
 
     const focusAlt =
-      this.playerMode === 'character'
-        ? this.character.altitude
-        : this.physics.shipAltitude;
+      this.titleScreenActive || this.playerMode !== 'character'
+        ? this.physics.shipAltitude
+        : this.character.altitude;
 
     const isLandingOrLanded =
+      this.titleScreenActive ||
       this.playerMode === 'character' ||
       this.physics.landing.state !== 'flying';
 
@@ -3795,7 +3992,9 @@ export class FlightEngine {
       _sunDir,
       this.cameraRig.camera,
       isLandingOrLanded,
-      this.playerMode === 'ship' ? this.physics.velocity : undefined,
+      !this.titleScreenActive && this.playerMode === 'ship'
+        ? this.physics.velocity
+        : undefined,
     );
     tFlora += performance.now() - tMark;
 
@@ -3810,11 +4009,12 @@ export class FlightEngine {
       dt,
       elapsed,
       focusPos,
-      isCharMode ? this.character.root.position : null,
+      !this.titleScreenActive && isCharMode ? this.character.root.position : null,
       this.cameraRig.camera.position,
       (opening) => this.soundEngine.playStationDoor(opening),
     );
     if (
+      !this.titleScreenActive &&
       !this.benchmarkActive &&
       !this.descentBenchmarkActive &&
       this.stationManager.isInsideGravityZone(focusPos) &&
@@ -3829,6 +4029,7 @@ export class FlightEngine {
     tFlora += tPoiUpdate;
 
     if (
+      !this.titleScreenActive &&
       !this.benchmarkActive &&
       !this.descentBenchmarkActive &&
       focusPos.distanceTo(this.beaconController.position) <
@@ -3837,7 +4038,11 @@ export class FlightEngine {
       this.handleBeaconCaptured();
     }
 
-    if (!this.benchmarkActive && !this.descentBenchmarkActive) {
+    if (
+      !this.titleScreenActive &&
+      !this.benchmarkActive &&
+      !this.descentBenchmarkActive
+    ) {
       this.weaponsSystem.update(dt, {
         wantsFire: this.wantsFire,
         targetLocked:
@@ -3862,12 +4067,12 @@ export class FlightEngine {
     // Day/Night atmosphere & lighting modulation at player/ship location
     const moon = this.planetManager.getMoonState();
     const nearMoon =
-      this.playerMode === 'character'
+      !this.titleScreenActive && this.playerMode === 'character'
         ? this.character.activeBody === 'moon'
         : this.physics.landing.state === 'landed' &&
           this.physics.landing.landedBody === 'moon';
     const nearStation =
-      this.playerMode === 'character'
+      !this.titleScreenActive && this.playerMode === 'character'
         ? this.character.activeBody === 'station'
         : (this.physics.landing.state === 'landed' &&
             this.physics.landing.landedBody === 'station') ||
@@ -3899,12 +4104,40 @@ export class FlightEngine {
     this.keyLight.color
       .copy(_daySunColor)
       .lerp(_sunsetSunColor, sunsetFactor * atmoT * 0.72);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(
-      0.36,
-      THREE.MathUtils.lerp(0.32, 0.88, dayFactor),
+    // Fade direct sunlight only deep inside the planet's night-side atmosphere so it never leaks through onto props/trees
+    const localSunVis = THREE.MathUtils.smoothstep(sunDot, -0.25, 0.04);
+    const keyShadowBlend = THREE.MathUtils.smoothstep(atmoT, 0.15, 0.65);
+    this.keyLight.intensity =
+      2.35 * THREE.MathUtils.lerp(1.0, localSunVis, keyShadowBlend);
+
+    // Align hemisphere fill to local planetary up so terrain, trees, rocks, and ship share consistent sky/ground lighting everywhere
+    this.hemiLight.position.copy(_localUp);
+    _hemiSkyTmpColor
+      .copy(_hemiNightSkyColor)
+      .lerp(_hemiDaySkyColor, dayFactor);
+    _hemiGroundTmpColor
+      .copy(_hemiNightGroundColor)
+      .lerp(_hemiDayGroundColor, dayFactor);
+    this.hemiLight.color.lerpColors(
+      _hemiSpaceSkyColor,
+      _hemiSkyTmpColor,
       atmoT,
     );
-    this.rimLight.intensity = THREE.MathUtils.lerp(0.14, 0.26, dayFactor);
+    this.hemiLight.groundColor.lerpColors(
+      _hemiSpaceGroundColor,
+      _hemiGroundTmpColor,
+      atmoT,
+    );
+    const mobileHemiBoost = this.rimLight ? 0 : 0.1;
+    this.hemiLight.intensity =
+      THREE.MathUtils.lerp(
+        0.48,
+        THREE.MathUtils.lerp(0.95, 1.08, dayFactor),
+        atmoT,
+      ) + mobileHemiBoost;
+    if (this.rimLight) {
+      this.rimLight.intensity = THREE.MathUtils.lerp(0.16, 0.28, dayFactor);
+    }
 
     _skyTmpColor
       .copy(_nightAtmoBgColor)
@@ -3919,7 +4152,15 @@ export class FlightEngine {
       atmoT,
     );
 
-    if (!this.benchmarkActive) {
+    if (this.titleScreenActive) {
+      this.cameraRig.updateTitleShowcase(
+        dt,
+        elapsed,
+        this.physics.shipRoot.position,
+        this.physics.shipQuat,
+        this.planetManager,
+      );
+    } else if (!this.benchmarkActive) {
       if (this.playerMode === 'character') {
         this.cameraRig.updateCharacter(dt, {
           shipOrbitMode: this.config.cameraMode === 'orbit',
@@ -3975,7 +4216,49 @@ export class FlightEngine {
       this.diagnostics.terrainNoSkyAtmo
         ? 0
         : THREE.MathUtils.smoothstep(atmoT, 0.02, 0.55);
-    _blendedBgColor.getRGB(_horizonFogRgb, THREE.SRGBColorSpace);
+    if (elapsed - this.lastFogBiomeCheck >= 0.25 || this.lastFogBiomeCheck < 0) {
+      this.lastFogBiomeCheck = elapsed;
+      const cPos = this.cameraRig.camera.position;
+      const cLen = cPos.length();
+      if (cLen > 0.001 && !inOrbitalBody) {
+        const dx = cPos.x / cLen;
+        const dy = cPos.y / cLen;
+        const dz = cPos.z / cLen;
+        const groundR = this.planetManager.getSurfaceRadiusAt(dx, dy, dz);
+        const rawNorm =
+          (groundR - this.config.planet.planetRadius) /
+          Math.max(this.config.planet.maxHeight, 0.001);
+        sampleBiome(
+          dx,
+          dy,
+          dz,
+          rawNorm,
+          this.config.planet.seaLevel,
+          _fogBiomeSample,
+        );
+        const b = _fogBiomeSample.biome;
+        if (b === 'ice') {
+          _fogBiomeTargetColor.copy(_fogBiomeIceColor);
+        } else if (b === 'desert') {
+          _fogBiomeTargetColor.copy(_fogBiomeDesertColor);
+        } else if (b === 'forest' || b === 'taiga') {
+          _fogBiomeTargetColor.copy(_fogBiomeForestColor);
+        } else {
+          _fogBiomeTargetColor.copy(_horizonDayFogColor);
+        }
+      } else {
+        _fogBiomeTargetColor.copy(_horizonDayFogColor);
+      }
+    }
+    _fogBiomeCurrentColor.lerp(
+      _fogBiomeTargetColor,
+      1 - Math.exp(-1.6 * Math.min(dt, 0.1)),
+    );
+    _horizonFogMixColor
+      .copy(_horizonNightFogColor)
+      .lerp(_fogBiomeCurrentColor, dayFactor)
+      .lerp(_horizonSunsetFogColor, sunsetFactor * 0.65);
+    _horizonFogMixColor.getRGB(_horizonFogRgb, THREE.SRGBColorSpace);
     this.planetManager.setHorizonFog(
       _horizonFogRgb.r,
       _horizonFogRgb.g,
@@ -4000,6 +4283,30 @@ export class FlightEngine {
       _skyAtmoFillColor.b,
       skyAtmoStrength,
     );
+    if (
+      this.playerMode === 'character' &&
+      this.character.activeBody === 'planet'
+    ) {
+      const headlampIntensity = THREE.MathUtils.clamp(
+        (0.35 - dayFactor) / 0.45,
+        0,
+        1,
+      );
+      const cp = this.character.root.position;
+      const cu = this.character.upDir;
+      const ca = this.character.aimDir;
+      this.planetManager.setHeadlamp(
+        cp.x + cu.x * 1.48,
+        cp.y + cu.y * 1.48,
+        cp.z + cu.z * 1.48,
+        ca.x,
+        ca.y,
+        ca.z,
+        headlampIntensity,
+      );
+    } else {
+      this.planetManager.setHeadlamp(0, 0, 0, 0, 0, -1, 0);
+    }
     this.planetManager.setMorphRange(
       Math.max(45 * radiusScale, horizonDist * 0.34),
       Math.max(115 * radiusScale, horizonDist * 0.85),
@@ -4061,89 +4368,129 @@ export class FlightEngine {
       : 0;
 
     tMark = performance.now();
-    this.lastIndicator = computeOffScreenIndicator(
-      this.cameraRig.camera,
-      this.beaconController.position,
-      this.lastViewportW,
-      this.lastViewportH,
-      this.config.backdrop.indicatorMargin,
-    );
-    this.callbacks.onIndicatorFrame?.(this.lastIndicator);
+    let tPoiHud = 0;
+    let tAutosave = 0;
 
-    // Sonar cooldown, wave pulse & reveal timer
-    if (this.diagnostics.noSonarCooldown) {
-      this.sonarCooldownRemaining = 0;
-    } else if (this.sonarCooldownRemaining > 0) {
-      this.sonarCooldownRemaining = Math.max(0, this.sonarCooldownRemaining - dt);
-    }
-    if (this.sonarRevealRemaining > 0) {
-      this.sonarRevealRemaining = Math.max(0, this.sonarRevealRemaining - dt);
-    }
-    if (this.sonarWaveElapsed >= 0) {
-      this.sonarWaveElapsed += dt;
-      if (this.sonarWaveElapsed >= 1.2) {
-        this.sonarWaveElapsed = -1;
+    if (!this.titleScreenActive) {
+      this.lastIndicator = computeOffScreenIndicator(
+        this.cameraRig.camera,
+        this.beaconController.position,
+        this.lastViewportW,
+        this.lastViewportH,
+        this.config.backdrop.indicatorMargin,
+      );
+      this.callbacks.onIndicatorFrame?.(this.lastIndicator);
+
+      // Sonar cooldown, wave pulse & reveal timer
+      if (this.diagnostics.noSonarCooldown) {
+        this.sonarCooldownRemaining = 0;
+      } else if (this.sonarCooldownRemaining > 0) {
+        this.sonarCooldownRemaining = Math.max(0, this.sonarCooldownRemaining - dt);
       }
-    }
-
-    const sonarWaveProg =
-      this.sonarWaveElapsed >= 0
-        ? Math.min(1, this.sonarWaveElapsed / 1.2)
-        : -1;
-    const sonarRevealAlpha =
-      this.sonarRevealRemaining <= 0
-        ? 0
-        : this.sonarRevealRemaining < SONAR_FADE_SEC
-          ? this.sonarRevealRemaining / SONAR_FADE_SEC
-          : 1;
-    const sonarCooldownProg =
-      this.diagnostics.noSonarCooldown || this.sonarCooldownRemaining <= 0
-        ? 1
-        : 1 - this.sonarCooldownRemaining / SONAR_COOLDOWN_SEC;
-    const sonarStationFlash =
-      sonarWaveProg >= 0 ? Math.sin(sonarWaveProg * Math.PI) : 0;
-
-    const sonarBusyNow =
-      sonarWaveProg >= 0 ||
-      this.sonarCooldownRemaining > 0 ||
-      this.sonarRevealRemaining > 0;
-    if (sonarBusyNow || this.sonarHudWasBusy) {
-      this.sonarHudState.waveProgress = sonarWaveProg;
-      this.sonarHudState.revealAlpha = sonarRevealAlpha;
-      this.sonarHudState.cooldownProgress = sonarCooldownProg;
-      this.sonarHudState.cooldownSec = this.sonarCooldownRemaining;
-      this.sonarHudState.stationFlash = sonarStationFlash;
-      this.callbacks.onSonarHudFrame?.(this.sonarHudState);
-      this.sonarHudWasBusy = sonarBusyNow;
-    }
-
-    if (!this.descentBenchmarkActive) {
-      // Ship indicator (character mode only, > 60 m show, < 40 m hide)
-      if (this.playerMode === 'character') {
-        const shipDist = this.character.root.position.distanceTo(
-          this.physics.shipRoot.position,
-        );
-        if (shipDist > 60) {
-          this.shipIndicatorVisible = true;
-        } else if (shipDist < 40) {
-          this.shipIndicatorVisible = false;
+      if (this.sonarRevealRemaining > 0) {
+        this.sonarRevealRemaining = Math.max(0, this.sonarRevealRemaining - dt);
+      }
+      if (this.sonarWaveElapsed >= 0) {
+        this.sonarWaveElapsed += dt;
+        if (this.sonarWaveElapsed >= 1.2) {
+          this.sonarWaveElapsed = -1;
         }
-        if (this.shipIndicatorVisible) {
+      }
+
+      const sonarWaveProg =
+        this.sonarWaveElapsed >= 0
+          ? Math.min(1, this.sonarWaveElapsed / 1.2)
+          : -1;
+      const sonarRevealAlpha =
+        this.sonarRevealRemaining <= 0
+          ? 0
+          : this.sonarRevealRemaining < SONAR_FADE_SEC
+            ? this.sonarRevealRemaining / SONAR_FADE_SEC
+            : 1;
+      const sonarCooldownProg =
+        this.diagnostics.noSonarCooldown || this.sonarCooldownRemaining <= 0
+          ? 1
+          : 1 - this.sonarCooldownRemaining / SONAR_COOLDOWN_SEC;
+      const sonarStationFlash =
+        sonarWaveProg >= 0 ? Math.sin(sonarWaveProg * Math.PI) : 0;
+
+      const sonarBusyNow =
+        sonarWaveProg >= 0 ||
+        this.sonarCooldownRemaining > 0 ||
+        this.sonarRevealRemaining > 0;
+      if (sonarBusyNow || this.sonarHudWasBusy) {
+        this.sonarHudState.waveProgress = sonarWaveProg;
+        this.sonarHudState.revealAlpha = sonarRevealAlpha;
+        this.sonarHudState.cooldownProgress = sonarCooldownProg;
+        this.sonarHudState.cooldownSec = this.sonarCooldownRemaining;
+        this.sonarHudState.stationFlash = sonarStationFlash;
+        this.callbacks.onSonarHudFrame?.(this.sonarHudState);
+        this.sonarHudWasBusy = sonarBusyNow;
+      }
+
+      if (!this.descentBenchmarkActive) {
+        // Ship indicator (character mode only, > 60 m show, < 40 m hide)
+        if (this.playerMode === 'character') {
+          const shipDist = this.character.root.position.distanceTo(
+            this.physics.shipRoot.position,
+          );
+          if (shipDist > 60) {
+            this.shipIndicatorVisible = true;
+          } else if (shipDist < 40) {
+            this.shipIndicatorVisible = false;
+          }
+          if (this.shipIndicatorVisible) {
+            computeOffScreenIndicatorInto(
+              this.cameraRig.camera,
+              this.physics.shipRoot.position,
+              this.lastViewportW,
+              this.lastViewportH,
+              this.config.backdrop.indicatorMargin,
+              this.shipIndicator,
+              '#22d3ee',
+            );
+            this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+            this.shipIndicatorHadActive = true;
+          } else if (this.shipIndicatorHadActive) {
+            this.shipIndicator.active = false;
+            this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+            this.shipIndicatorHadActive = false;
+          }
+        } else {
+          this.shipIndicatorVisible = false;
+          if (this.shipIndicatorHadActive) {
+            this.shipIndicator.active = false;
+            this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+            this.shipIndicatorHadActive = false;
+          }
+        }
+
+        // Station indicator (sonar-only at any distance, hidden inside gravity zone)
+        const inStationGravity =
+          (this.playerMode === 'character' &&
+            this.character.activeBody === 'station') ||
+          this.stationManager.isInsideGravityZone(focusPos);
+        if (this.sonarRevealRemaining > 0 && !inStationGravity) {
+          const stationState = this.stationManager.getStationState();
           computeOffScreenIndicatorInto(
             this.cameraRig.camera,
-            this.physics.shipRoot.position,
+            stationState.center,
             this.lastViewportW,
             this.lastViewportH,
             this.config.backdrop.indicatorMargin,
-            this.shipIndicator,
-            '#22d3ee',
+            this.stationIndicator,
+            '#c084fc',
           );
-          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
-          this.shipIndicatorHadActive = true;
-        } else if (this.shipIndicatorHadActive) {
-          this.shipIndicator.active = false;
-          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
-          this.shipIndicatorHadActive = false;
+          this.stationIndicator.sonarFlash = sonarStationFlash;
+          this.stationIndicator.alpha = sonarRevealAlpha;
+          this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+          this.stationIndicatorHadActive = true;
+        } else if (this.stationIndicatorHadActive) {
+          this.stationIndicator.active = false;
+          this.stationIndicator.sonarFlash = 0;
+          this.stationIndicator.alpha = 0;
+          this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+          this.stationIndicatorHadActive = false;
         }
       } else {
         this.shipIndicatorVisible = false;
@@ -4152,214 +4499,255 @@ export class FlightEngine {
           this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
           this.shipIndicatorHadActive = false;
         }
+        if (this.stationIndicatorHadActive) {
+          this.stationIndicator.active = false;
+          this.stationIndicator.sonarFlash = 0;
+          this.stationIndicator.alpha = 0;
+          this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+          this.stationIndicatorHadActive = false;
+        }
       }
 
-      // Station indicator (sonar-only at any distance, hidden inside gravity zone)
-      const inStationGravity =
-        (this.playerMode === 'character' &&
-          this.character.activeBody === 'station') ||
-        this.stationManager.isInsideGravityZone(focusPos);
-      if (this.sonarRevealRemaining > 0 && !inStationGravity) {
-        const stationState = this.stationManager.getStationState();
-        computeOffScreenIndicatorInto(
-          this.cameraRig.camera,
-          stationState.center,
-          this.lastViewportW,
-          this.lastViewportH,
-          this.config.backdrop.indicatorMargin,
-          this.stationIndicator,
-          '#c084fc',
-        );
-        this.stationIndicator.sonarFlash = sonarStationFlash;
-        this.stationIndicator.alpha = sonarRevealAlpha;
-        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
-        this.stationIndicatorHadActive = true;
-      } else if (this.stationIndicatorHadActive) {
-        this.stationIndicator.active = false;
-        this.stationIndicator.sonarFlash = 0;
-        this.stationIndicator.alpha = 0;
-        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
-        this.stationIndicatorHadActive = false;
-      }
-    } else {
-      this.shipIndicatorVisible = false;
-      if (this.shipIndicatorHadActive) {
-        this.shipIndicator.active = false;
-        this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
-        this.shipIndicatorHadActive = false;
-      }
-      if (this.stationIndicatorHadActive) {
-        this.stationIndicator.active = false;
-        this.stationIndicator.sonarFlash = 0;
-        this.stationIndicator.alpha = 0;
-        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
-        this.stationIndicatorHadActive = false;
-      }
-    }
-
-    let tPoiHud = 0;
-    let tAutosave = 0;
-
-    if (!this.descentBenchmarkActive) {
-      const tPoiHudStart = performance.now();
-      if (!this.diagnostics.noPois && this.sonarRevealRemaining > 0) {
-        const sonarRange = getSonarRange(this.playerState.upgrades);
-        const sonarCands = this.poiManager.fillSonarCandidates(
-          focusPos,
-          sonarRange,
-          elapsed,
-        );
-        let anySonarActive = false;
-        for (let i = 0; i < this.sonarMarkers.length; i++) {
-          const cand = sonarCands[i];
-          const marker = this.sonarMarkers[i];
-          if (cand && cand.id >= 0) {
-            computeOffScreenIndicatorInto(
-              this.cameraRig.camera,
-              cand.worldPos,
-              this.lastViewportW,
-              this.lastViewportH,
-              this.config.backdrop.indicatorMargin,
-              marker,
-              POI_COLORS[cand.type],
+      if (!this.descentBenchmarkActive) {
+        const tPoiHudStart = performance.now();
+        if (!this.diagnostics.noPois && this.sonarRevealRemaining > 0) {
+          const sonarRange = getSonarRange(this.playerState.upgrades);
+          const sonarCands = this.poiManager.fillSonarCandidates(
+            focusPos,
+            sonarRange,
+            elapsed,
+          );
+          let anySonarActive = false;
+          for (let i = 0; i < this.sonarMarkers.length; i++) {
+            const cand = sonarCands[i];
+            const marker = this.sonarMarkers[i];
+            if (cand && cand.id >= 0) {
+              computeOffScreenIndicatorInto(
+                this.cameraRig.camera,
+                cand.worldPos,
+                this.lastViewportW,
+                this.lastViewportH,
+                this.config.backdrop.indicatorMargin,
+                marker,
+                POI_COLORS[cand.type],
+              );
+              marker.type = cand.type;
+              marker.label = POI_LABELS[cand.type];
+              anySonarActive = true;
+            } else {
+              marker.active = false;
+            }
+          }
+          if (anySonarActive || this.sonarMarkersHadActive) {
+            this.callbacks.onSonarMarkersFrame?.(
+              this.sonarMarkers,
+              sonarRevealAlpha,
             );
-            marker.type = cand.type;
-            marker.label = POI_LABELS[cand.type];
-            anySonarActive = true;
-          } else {
-            marker.active = false;
+            this.sonarMarkersHadActive = anySonarActive;
+          }
+        } else if (this.sonarMarkersHadActive) {
+          for (let i = 0; i < this.sonarMarkers.length; i++) {
+            this.sonarMarkers[i].active = false;
+          }
+          this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+          this.sonarMarkersHadActive = false;
+        }
+        tPoiHud = performance.now() - tPoiHudStart;
+
+        if (!this.benchmarkActive) {
+          this.callbacks.onCollectHudFrame?.(this.collectHudState);
+        } else {
+          this.resetCollectState();
+          this.callbacks.onCollectHudFrame?.(this.collectHudState);
+        }
+
+        const tSaveStart = performance.now();
+        if (!this.diagnostics.noAutosave && this.playerState.dirty) {
+          const fastFlight =
+            this.playerMode === 'ship' &&
+            this.physics.landing.state === 'flying' &&
+            physSpeed > 12;
+          if (!fastFlight) {
+            this.playerState.requestSave(tSaveStart, true);
           }
         }
-        if (anySonarActive || this.sonarMarkersHadActive) {
-          this.callbacks.onSonarMarkersFrame?.(
-            this.sonarMarkers,
-            sonarRevealAlpha,
-          );
-          this.sonarMarkersHadActive = anySonarActive;
-        }
-      } else if (this.sonarMarkersHadActive) {
-        for (let i = 0; i < this.sonarMarkers.length; i++) {
-          this.sonarMarkers[i].active = false;
-        }
-        this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
-        this.sonarMarkersHadActive = false;
-      }
-      tPoiHud = performance.now() - tPoiHudStart;
+        tAutosave = performance.now() - tSaveStart;
 
-      if (!this.benchmarkActive) {
-        this.callbacks.onCollectHudFrame?.(this.collectHudState);
+        // Active explore mission target check + dedicated HUD marker
+        if (this.playerState.syncMissionHour()) {
+          this.lastTelemetryEmit = -1;
+        }
+        let activeExploreMission: StationMission | null = null;
+        const missions = this.playerState.activeMissions;
+        for (let i = 0; i < missions.length; i++) {
+          const m = missions[i];
+          if (m.type === 'explore' && !m.visited && m.poiId !== undefined) {
+            if (this.poiManager.getPoiWorldPos(m.poiId, _poiPos)) {
+              if (focusPos.distanceToSquared(_poiPos) <= 35 * 35) {
+                if (this.playerState.markExplorePoiVisited(m.poiId)) {
+                  this.soundEngine.playCollect('ruin');
+                  this.callbacks.onHudToast?.({
+                    text: 'Ruínas exploradas! Volte ao Despacho para entregar.',
+                    tone: 'success',
+                  });
+                  this.lastTelemetryEmit = -1;
+                }
+              } else if (!activeExploreMission) {
+                activeExploreMission = m;
+              }
+            }
+          }
+        }
+        if (activeExploreMission && activeExploreMission.poiId !== undefined && this.poiManager.getPoiWorldPos(activeExploreMission.poiId, _poiPos)) {
+          computeOffScreenIndicatorInto(
+            this.cameraRig.camera,
+            _poiPos,
+            this.lastViewportW,
+            this.lastViewportH,
+            this.config.backdrop.indicatorMargin,
+            this.missionMarker,
+            '#fbbf24',
+          );
+          this.missionMarker.label = activeExploreMission.poiSectorLabel ?? 'Ruínas (Missão)';
+          this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+          this.missionMarkerHadActive = true;
+        } else if (this.missionMarkerHadActive) {
+          this.missionMarker.active = false;
+          this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+          this.missionMarkerHadActive = false;
+        }
       } else {
+        if (this.sonarMarkersHadActive) {
+          for (let i = 0; i < this.sonarMarkers.length; i++) {
+            this.sonarMarkers[i].active = false;
+          }
+          this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+          this.sonarMarkersHadActive = false;
+        }
+        if (this.missionMarkerHadActive) {
+          this.missionMarker.active = false;
+          this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+          this.missionMarkerHadActive = false;
+        }
         this.resetCollectState();
         this.callbacks.onCollectHudFrame?.(this.collectHudState);
       }
 
-      const tSaveStart = performance.now();
-      if (!this.diagnostics.noAutosave && this.playerState.dirty) {
-        const fastFlight =
-          this.playerMode === 'ship' &&
-          this.physics.landing.state === 'flying' &&
-          physSpeed > 12;
-        if (!fastFlight) {
-          this.playerState.requestSave(tSaveStart, true);
-        }
-      }
-      tAutosave = performance.now() - tSaveStart;
-
-      // Active explore mission target check + dedicated HUD marker
-      if (this.playerState.syncMissionHour()) {
-        this.lastTelemetryEmit = -1;
-      }
-      let activeExploreMission: StationMission | null = null;
-      const missions = this.playerState.activeMissions;
-      for (let i = 0; i < missions.length; i++) {
-        const m = missions[i];
-        if (m.type === 'explore' && !m.visited && m.poiId !== undefined) {
-          if (this.poiManager.getPoiWorldPos(m.poiId, _poiPos)) {
-            if (focusPos.distanceToSquared(_poiPos) <= 35 * 35) {
-              if (this.playerState.markExplorePoiVisited(m.poiId)) {
-                this.soundEngine.playCollect('ruin');
-                this.callbacks.onHudToast?.({
-                  text: 'Ruínas exploradas! Volte ao Despacho para entregar.',
-                  tone: 'success',
-                });
-                this.lastTelemetryEmit = -1;
-              }
-            } else if (!activeExploreMission) {
-              activeExploreMission = m;
-            }
-          }
-        }
-      }
-      if (activeExploreMission && activeExploreMission.poiId !== undefined && this.poiManager.getPoiWorldPos(activeExploreMission.poiId, _poiPos)) {
-        computeOffScreenIndicatorInto(
-          this.cameraRig.camera,
-          _poiPos,
-          this.lastViewportW,
-          this.lastViewportH,
-          this.config.backdrop.indicatorMargin,
-          this.missionMarker,
-          '#fbbf24',
-        );
-        this.missionMarker.label = activeExploreMission.poiSectorLabel ?? 'Ruínas (Missão)';
-        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
-        this.missionMarkerHadActive = true;
-      } else if (this.missionMarkerHadActive) {
-        this.missionMarker.active = false;
-        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
-        this.missionMarkerHadActive = false;
-      }
-    } else {
-      if (this.sonarMarkersHadActive) {
-        for (let i = 0; i < this.sonarMarkers.length; i++) {
-          this.sonarMarkers[i].active = false;
-        }
-        this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
-        this.sonarMarkersHadActive = false;
-      }
-      if (this.missionMarkerHadActive) {
-        this.missionMarker.active = false;
-        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
-        this.missionMarkerHadActive = false;
-      }
-      this.resetCollectState();
-      this.callbacks.onCollectHudFrame?.(this.collectHudState);
-    }
-
-    this.callbacks.onReentryFrame?.(
-      this.physics.reentryIntensity,
-      this.diagnostics.noReentryGlow,
-    );
-
-    if (this.callbacks.onHorizonFrame) {
-      const camPos = this.cameraRig.camera.position;
-      const camDist2 = camPos.length();
-      let groundR = this.config.planet.planetRadius;
-      if (camDist2 > 0.001 && camDist2 < this.config.planet.planetRadius + 25) {
-        _shipDir.copy(camPos).divideScalar(camDist2);
-        groundR = this.planetManager.getRenderedSurfaceRadiusAt(
-          _shipDir.x,
-          _shipDir.y,
-          _shipDir.z,
-        );
-      }
-      this.callbacks.onHorizonFrame(
-        computeHorizonHud(
-          this.cameraRig.camera,
-          this.config.planet.planetRadius,
-          groundR,
-          this.config.planet.atmosphereHeight,
-          this.playerMode === 'character' ? 'chase' : this.config.cameraMode,
-          this.lastViewportW,
-          this.lastViewportH,
-        ),
+      this.callbacks.onReentryFrame?.(
+        this.physics.reentryIntensity,
+        this.diagnostics.noReentryGlow,
       );
+
+      if (this.callbacks.onHorizonFrame) {
+        const camPos = this.cameraRig.camera.position;
+        const camDist2 = camPos.length();
+        let groundR = this.config.planet.planetRadius;
+        if (camDist2 > 0.001 && camDist2 < this.config.planet.planetRadius + 25) {
+          _shipDir.copy(camPos).divideScalar(camDist2);
+          groundR = this.planetManager.getRenderedSurfaceRadiusAt(
+            _shipDir.x,
+            _shipDir.y,
+            _shipDir.z,
+          );
+        }
+        this.callbacks.onHorizonFrame(
+          computeHorizonHud(
+            this.cameraRig.camera,
+            this.config.planet.planetRadius,
+            groundR,
+            this.config.planet.atmosphereHeight,
+            this.playerMode === 'character' ? 'chase' : this.config.cameraMode,
+            this.lastViewportW,
+            this.lastViewportH,
+          ),
+        );
+      }
+
+      if (elapsed - this.lastFastTelemetryEmit >= 0.12 || this.lastTelemetryEmit < 0) {
+        this.lastFastTelemetryEmit = elapsed;
+
+        const charOffPlanet =
+          this.playerMode === 'character' &&
+          (this.character.activeBody === 'moon' ||
+            this.character.activeBody === 'station');
+        const fastSpeed =
+          this.playerMode === 'character'
+            ? this.character.speed
+            : this.physics.velocity.length();
+        const fastAlt =
+          this.playerMode === 'character'
+            ? this.character.altitude
+            : this.physics.shipAltitude;
+        const fastInSpace = charOffPlanet ? true : this.physics.inSpace;
+        const fastAtmoPct = charOffPlanet ? 0 : this.physics.atmospherePct;
+        const fastFps = Math.round(1 / Math.max(this.avgFpsDt, 0.001));
+
+        this.callbacks.onFastTelemetry?.(
+          fastSpeed,
+          fastAlt,
+          fastInSpace,
+          fastAtmoPct,
+          this.isBoosting,
+          this.physics.turboCharge,
+          this.physics.turboExhausted,
+          fastFps,
+          this.playerMode,
+        );
+
+        const curLandingState = this.physics.landing.state;
+        let curCanLand = this.lastTeleCanLand;
+        if (this.playerMode === 'ship' && curLandingState === 'flying') {
+          if (
+            this.physics.shipAltitude < 45 ||
+            this.stationManager.isNearStation(this.physics.shipRoot.position, 60)
+          ) {
+            curCanLand = this.physics.landing.evaluate(
+              this.physics.shipRoot.position,
+              this.physics.velocity,
+              this.planetManager,
+              this.stationManager,
+            ).canLand;
+          } else {
+            curCanLand = false;
+          }
+        } else {
+          curCanLand = false;
+        }
+
+        const invCount = this.playerState.getInventoryCount();
+        const completedCount = this.playerState.completedOfferIds.length;
+        const discreteChanged =
+          this.playerMode !== this.lastTelePlayerMode ||
+          this.config.characterCamera !== this.lastTeleCharCam ||
+          this.character.jetpackEnabled !== this.lastTeleJetpack ||
+          this.character.dampenersEnabled !== this.lastTeleDampeners ||
+          curLandingState !== this.lastTeleLandingState ||
+          curCanLand !== this.lastTeleCanLand ||
+          this.collectHudState.available !== this.lastTeleCollectAvail ||
+          this.collectHudState.label !== this.lastTeleCollectLabel ||
+          this.nearStationInteract !== this.lastTeleNearStation ||
+          (this.stationInteractKiosk ?? '') !== this.lastTeleStationKiosk ||
+          this.stationInteractLabel !== this.lastTeleStationLabel ||
+          this.waypointsCaptured !== this.lastTeleWaypoints ||
+          this.qualityScaler.getLevel() !== this.lastTeleQuality ||
+          this.targetLocked !== this.lastTeleTargetLocked ||
+          this.playerState.credits !== this.lastTeleCredits ||
+          invCount !== this.lastTeleInvCount ||
+          this.playerState.missionRefreshSeed !== this.lastTeleMissionSeed ||
+          completedCount !== this.lastTeleCompletedCount;
+
+        if (
+          this.lastTelemetryEmit < 0 ||
+          discreteChanged ||
+          (this.settingsPanelOpen && elapsed - this.lastTelemetryEmit >= 0.5)
+        ) {
+          this.lastTelemetryEmit = elapsed;
+          this.emitTelemetry();
+        }
+      }
     }
 
     this.stationManager.endCollisionStatsFrame(rawDt);
-    if (elapsed - this.lastTelemetryEmit >= 0.12) {
-      this.lastTelemetryEmit = elapsed;
-      this.emitTelemetry();
-    }
     tCamHud += performance.now() - tMark;
 
     const cpuMs = performance.now() - cpuStart;
@@ -4645,6 +5033,25 @@ export class FlightEngine {
       (this.character.activeBody === 'moon' ||
         this.character.activeBody === 'station');
 
+    this.lastTelePlayerMode = this.playerMode;
+    this.lastTeleCharCam = this.config.characterCamera;
+    this.lastTeleJetpack = this.character.jetpackEnabled;
+    this.lastTeleDampeners = this.character.dampenersEnabled;
+    this.lastTeleLandingState = landingState;
+    this.lastTeleCanLand = canLand;
+    this.lastTeleCollectAvail = this.collectHudState.available;
+    this.lastTeleCollectLabel = this.collectHudState.label;
+    this.lastTeleNearStation = this.nearStationInteract;
+    this.lastTeleStationKiosk = this.stationInteractKiosk ?? '';
+    this.lastTeleStationLabel = this.stationInteractLabel;
+    this.lastTeleWaypoints = this.waypointsCaptured;
+    this.lastTeleQuality = this.qualityScaler.getLevel();
+    this.lastTeleTargetLocked = this.targetLocked;
+    this.lastTeleCredits = this.playerState.credits;
+    this.lastTeleInvCount = this.playerState.getInventoryCount();
+    this.lastTeleMissionSeed = this.playerState.missionRefreshSeed;
+    this.lastTeleCompletedCount = this.playerState.completedOfferIds.length;
+
     this.callbacks.onTelemetry({
       speed,
       altitude,
@@ -4748,7 +5155,8 @@ export class FlightEngine {
     this.planetManager.dispose();
     this.spaceBackground.dispose();
     this.shipModel.dispose();
-    this.envRT.dispose();
+    this.envRT?.dispose();
+    this.envRT = null;
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {

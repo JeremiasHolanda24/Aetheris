@@ -8,6 +8,7 @@ import {
 } from './components/ControlOverlay';
 import { MobileControls } from './components/MobileControls';
 import { OffScreenHud, OffScreenHudHandle } from './components/OffScreenHud';
+import { StartScreen } from './components/StartScreen';
 import { StoreModal, StoreTab } from './components/StoreModal';
 import {
   INVENTORY_CAPACITY,
@@ -19,9 +20,11 @@ import {
 } from './engine/economy';
 import {
   FlightEngine,
+  SavedGameSummary,
   StationTestSpot,
   VirtualInputs,
 } from './engine/FlightEngine';
+import { readSavedPlayerSummary } from './engine/playerState';
 import {
   BenchmarkProgress,
   BenchmarkStepResult,
@@ -306,7 +309,12 @@ export default function App() {
   const [telemetry, setTelemetry] =
     useState<TelemetrySnapshot>(INITIAL_TELEMETRY);
 
-  // Settings drawer starts closed so the viewport is clean; opened via Gear icon (or H)
+  // Start screen & UI modal state
+  const [titleScreenOpen, setTitleScreenOpen] = useState<boolean>(true);
+  const [titleControlsOpen, setTitleControlsOpen] = useState<boolean>(false);
+  const [savedSummary, setSavedSummary] = useState<SavedGameSummary | null>(
+    () => readSavedPlayerSummary(),
+  );
   const [dockOpen, setDockOpen] = useState<boolean>(false);
   const [backpackOpen, setBackpackOpen] = useState<boolean>(false);
   const [storeOpen, setStoreOpen] = useState<boolean>(false);
@@ -341,6 +349,8 @@ export default function App() {
   const [stationLeakCopied, setStationLeakCopied] = useState(false);
 
   useEffect(() => {
+    if (titleScreenOpen) return;
+
     let seen = false;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
@@ -361,7 +371,7 @@ export default function App() {
     return () => {
       window.clearTimeout(timerId);
     };
-  }, []);
+  }, [titleScreenOpen]);
 
   useEffect(() => {
     const syncViewportState = () => {
@@ -395,6 +405,28 @@ export default function App() {
 
     const engine = new FlightEngine(mountEl, initialSettings.config, {
       onTelemetry: (snap) => setTelemetry(snap),
+      onFastTelemetry: (
+        speed,
+        altitude,
+        inSpace,
+        atmospherePct,
+        isBoosting,
+        turboCharge,
+        turboExhausted,
+        fps,
+        playerMode,
+      ) =>
+        telemetryHeaderRef.current?.updateFastTelemetry(
+          speed,
+          altitude,
+          inSpace,
+          atmospherePct,
+          isBoosting,
+          turboCharge,
+          turboExhausted,
+          fps,
+          playerMode,
+        ),
       onFuelHullFrame: (fuel, maxFuel, hull, maxHull, reserveMode) =>
         telemetryHeaderRef.current?.updateFuelHull(
           fuel,
@@ -576,6 +608,38 @@ export default function App() {
 
   const benchmarkActive = Boolean(benchmarkProgress?.active);
 
+  const handleStartFlight = useCallback((mode: 'continue' | 'new') => {
+    setDockOpen(false);
+    setActiveSliderId(null);
+    setTitleControlsOpen(false);
+    setBackpackOpen(false);
+    setStoreOpen(false);
+    setTitleScreenOpen(false);
+    engineRef.current?.startFromTitleScreen(mode);
+    setSavedSummary(
+      engineRef.current?.getSavedGameSummary() ?? readSavedPlayerSummary(),
+    );
+  }, []);
+
+  const handleReturnToTitle = useCallback(() => {
+    setDockOpen(false);
+    setActiveSliderId(null);
+    setBackpackOpen(false);
+    setStoreOpen(false);
+    setTitleControlsOpen(false);
+    setCaptureFlash(null);
+    setHudToast(null);
+    engineRef.current?.enterTitleScreen();
+    setSavedSummary(
+      engineRef.current?.getSavedGameSummary() ?? readSavedPlayerSummary(),
+    );
+    setTitleScreenOpen(true);
+  }, []);
+
+  const handleToggleTitleControls = useCallback(() => {
+    setTitleControlsOpen((prev) => !prev);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (
@@ -587,6 +651,24 @@ export default function App() {
       if (e.code === 'Escape') {
         setStoreOpen(false);
         setBackpackOpen(false);
+        setTitleControlsOpen(false);
+        if (titleScreenOpen) {
+          setDockOpen(false);
+          setActiveSliderId(null);
+        }
+        return;
+      }
+      if (titleScreenOpen) {
+        if (e.code === 'KeyM') {
+          handleToggleMute();
+        } else if (
+          e.code === 'Enter' &&
+          !e.repeat &&
+          !dockOpen &&
+          document.activeElement?.tagName !== 'BUTTON'
+        ) {
+          handleStartFlight(savedSummary ? 'continue' : 'new');
+        }
         return;
       }
       if (storeOpen) {
@@ -604,7 +686,16 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [benchmarkActive, storeOpen, handleToggleTargetLock, handleToggleMute]);
+  }, [
+    benchmarkActive,
+    dockOpen,
+    savedSummary,
+    storeOpen,
+    titleScreenOpen,
+    handleStartFlight,
+    handleToggleTargetLock,
+    handleToggleMute,
+  ]);
 
   const handleRequestLandscapeFullscreen = useCallback(async () => {
     try {
@@ -794,6 +885,9 @@ export default function App() {
     engineRef.current?.resetNewGame();
     setBackpackOpen(false);
     setStoreOpen(false);
+    setSavedSummary(
+      engineRef.current?.getSavedGameSummary() ?? readSavedPlayerSummary(),
+    );
   }, []);
 
   const handleInteractStation = useCallback(() => {
@@ -956,13 +1050,15 @@ export default function App() {
         </div>
       )}
 
-      <OffScreenHud
-        ref={hudRef}
-        captureFlash={captureFlash}
-        targetLocked={targetLocked}
-        toast={hudToast}
-        sonarHintVisible={sonarHintVisible}
-      />
+      {!titleScreenOpen && (
+        <OffScreenHud
+          ref={hudRef}
+          captureFlash={captureFlash}
+          targetLocked={targetLocked}
+          toast={hudToast}
+          sonarHintVisible={sonarHintVisible}
+        />
+      )}
 
       {/* Mobile touch controls stay active on touch devices without needing a disable button */}
       <div
@@ -971,7 +1067,7 @@ export default function App() {
         }`}
       >
         <MobileControls
-          visible={isTouchDevice && !benchmarkActive && !storeOpen}
+          visible={!titleScreenOpen && isTouchDevice && !benchmarkActive && !storeOpen}
           playerMode={telemetry.playerMode}
           characterCamera={config.characterCamera}
           jetpackEnabled={telemetry.jetpackEnabled}
@@ -984,9 +1080,16 @@ export default function App() {
           nearStationInteract={telemetry.nearStationInteract}
           stationInteractKiosk={telemetry.stationInteractKiosk}
           stationInteractLabel={telemetry.stationInteractLabel}
-          isPortraitMobile={isPortraitMobile && isTouchDevice && !benchmarkActive}
+          isPortraitMobile={
+            !titleScreenOpen &&
+            isPortraitMobile &&
+            isTouchDevice &&
+            !benchmarkActive
+          }
           portraitDismissed={portraitDismissed}
-          showSettingsFallback={hideTopHud && !dockOpen && !benchmarkActive}
+          showSettingsFallback={
+            !titleScreenOpen && hideTopHud && !dockOpen && !benchmarkActive
+          }
           onInteractStation={handleInteractStation}
           onOpenDock={handleToggleDock}
           onDismissPortrait={handleDismissPortrait}
@@ -1000,34 +1103,53 @@ export default function App() {
         />
       </div>
 
-      {!hideTopHud && benchmarkProgress?.kind !== 'descent' && (
-        <TelemetryHeader
-          ref={telemetryHeaderRef}
-          telemetry={telemetry}
-          showFps={config.showFps}
-          dockOpen={dockOpen}
-          backpackOpen={backpackOpen}
-          isFullscreen={isFullscreen}
+      {!titleScreenOpen &&
+        !hideTopHud &&
+        benchmarkProgress?.kind !== 'descent' && (
+          <TelemetryHeader
+            ref={telemetryHeaderRef}
+            telemetry={telemetry}
+            showFps={config.showFps}
+            dockOpen={dockOpen}
+            backpackOpen={backpackOpen}
+            isFullscreen={isFullscreen}
+            isTouchDevice={isTouchDevice}
+            targetLocked={targetLocked}
+            isMuted={isMuted}
+            dimmed={isDraggingSlider}
+            hideFuelHullBars={diagnostics.noFuelHullBars}
+            onToggleDock={handleToggleDock}
+            onToggleBackpack={handleToggleBackpack}
+            onToggleFullscreen={handleToggleFullscreen}
+            onToggleTargetLock={handleToggleTargetLock}
+            onToggleMute={handleToggleMute}
+            onToggleCharacterCamera={handleToggleCharacterCamera}
+            onToggleJetpack={handleToggleJetpack}
+            onToggleDampeners={handleToggleDampeners}
+            onToggleLanding={handleToggleLanding}
+            onTriggerSonar={handleTriggerSonar}
+          />
+        )}
+
+      {titleScreenOpen && (
+        <StartScreen
+          savedSummary={savedSummary}
           isTouchDevice={isTouchDevice}
-          targetLocked={targetLocked}
+          isFullscreen={isFullscreen}
           isMuted={isMuted}
-          dimmed={isDraggingSlider}
-          hideFuelHullBars={diagnostics.noFuelHullBars}
-          onToggleDock={handleToggleDock}
-          onToggleBackpack={handleToggleBackpack}
-          onToggleFullscreen={handleToggleFullscreen}
-          onToggleTargetLock={handleToggleTargetLock}
+          dockOpen={dockOpen}
+          controlsOpen={titleControlsOpen}
+          onStartContinue={() => handleStartFlight('continue')}
+          onStartNew={() => handleStartFlight('new')}
+          onToggleControls={handleToggleTitleControls}
           onToggleMute={handleToggleMute}
-          onToggleCharacterCamera={handleToggleCharacterCamera}
-          onToggleJetpack={handleToggleJetpack}
-          onToggleDampeners={handleToggleDampeners}
-          onToggleLanding={handleToggleLanding}
-          onTriggerSonar={handleTriggerSonar}
+          onToggleFullscreen={handleToggleFullscreen}
+          onToggleDock={handleToggleDock}
         />
       )}
 
       <BackpackModal
-        open={backpackOpen && !benchmarkActive && !storeOpen}
+        open={!titleScreenOpen && backpackOpen && !benchmarkActive && !storeOpen}
         player={telemetry.player}
         playerMode={telemetry.playerMode}
         landingState={telemetry.landingState}
@@ -1039,7 +1161,7 @@ export default function App() {
       />
 
       <StoreModal
-        open={storeOpen && !benchmarkActive}
+        open={!titleScreenOpen && storeOpen && !benchmarkActive}
         initialTab={storeInitialTab}
         player={telemetry.player}
         missionOffers={missionOffers}
@@ -1096,6 +1218,8 @@ export default function App() {
         onTeleportStationTestSpot={handleTeleportStationTestSpot}
         onAuditStationColliders={handleAuditStationColliders}
         onScanStationLightLeaks={handleScanStationLightLeaks}
+        showReturnToTitle={!titleScreenOpen}
+        onReturnToTitle={handleReturnToTitle}
       />
 
       {stationAuditReport && (

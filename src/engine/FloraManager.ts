@@ -71,11 +71,11 @@ const COS_32_DEG = Math.cos(THREE.MathUtils.degToRad(32));
 const MAX_ROCK_TILT_RAD = THREE.MathUtils.degToRad(12);
 
 const SPECIES_LIST: SpeciesSpec[] = [
-  { id: 'conifer', category: 'tree', maxDist: 230, minAboveSea: 0.04, maxRawNorm: 0.55 },
+  { id: 'conifer', category: 'tree', maxDist: 230, minAboveSea: 0.04, maxRawNorm: 0.72 },
   { id: 'broadleaf', category: 'tree', maxDist: 230, minAboveSea: 0.04, maxRawNorm: 0.48 },
   { id: 'palm', category: 'tree', maxDist: 230, minAboveSea: 0.0, maxRawNorm: 0.28 },
   { id: 'cactus', category: 'small', maxDist: 150, minAboveSea: 0.04, maxRawNorm: 0.46 },
-  { id: 'shrub', category: 'small', maxDist: 150, minAboveSea: 0.04, maxRawNorm: 0.52 },
+  { id: 'shrub', category: 'small', maxDist: 150, minAboveSea: 0.04, maxRawNorm: 0.68 },
   { id: 'rock', category: 'small', maxDist: 150, minAboveSea: 0.02, maxRawNorm: 0.9 },
   { id: 'mushroom', category: 'small', maxDist: 150, minAboveSea: 0.04, maxRawNorm: 0.48 },
 ];
@@ -269,7 +269,7 @@ const BIOME_FLORA_TABLE: Record<BiomeId, BiomeFloraProfile> = {
     foliageHex: 0x29593e,
     entries: [
       { species: 'rock', weight: 75 },
-      { species: 'conifer', weight: 25, maxRawNorm: 0.55 },
+      { species: 'conifer', weight: 25, maxRawNorm: 0.72 },
     ],
   },
   beach: {
@@ -283,9 +283,13 @@ const BIOME_FLORA_TABLE: Record<BiomeId, BiomeFloraProfile> = {
     entries: [],
   },
   ice: {
-    density: 0,
-    foliageHex: 0x4a7c59,
-    entries: [],
+    density: 0.42,
+    foliageHex: 0x2f5348,
+    entries: [
+      { species: 'conifer', weight: 58, maxRawNorm: 0.72 },
+      { species: 'rock', weight: 28 },
+      { species: 'shrub', weight: 14, maxRawNorm: 0.65 },
+    ],
   },
 };
 
@@ -818,18 +822,19 @@ function createFloraMaterial(options: {
   windAmplitude: number; // 0 for rocks, 0.04 for trees
   doubleSide?: boolean;
   glowing?: boolean;
+  snowEnabled?: boolean;
+  snowMinH?: number;
   uTime: { value: number };
   uWind: { value: number };
   uSunDir: { value: THREE.Vector3 };
   uFadeStart: { value: number };
   uFadeEnd: { value: number };
+  uSnowParams: { value: THREE.Vector2 };
   uHorizonFogColor: { value: THREE.Color };
   uHorizonFogParams: { value: THREE.Vector3 };
-}): THREE.MeshStandardMaterial {
-  const mat = new THREE.MeshStandardMaterial({
+}): THREE.MeshLambertMaterial {
+  const mat = new THREE.MeshLambertMaterial({
     flatShading: true,
-    roughness: options.glowing ? 0.65 : 0.9,
-    metalness: 0.02,
     vertexColors: true,
     side: options.doubleSide ? THREE.DoubleSide : THREE.FrontSide,
     emissive: options.glowing ? new THREE.Color(0xffffff) : new THREE.Color(0x000000),
@@ -837,7 +842,11 @@ function createFloraMaterial(options: {
     fog: false,
   });
 
-  mat.customProgramCacheKey = () => `${options.cacheKey}-hfog1`;
+  const snowOn = options.snowEnabled === true;
+  const snowMinH = options.snowMinH ?? 0;
+
+  mat.customProgramCacheKey = () =>
+    `${options.cacheKey}-lambert-hfog1${snowOn ? '-snow1' : ''}`;
 
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = options.uTime;
@@ -845,6 +854,7 @@ function createFloraMaterial(options: {
     shader.uniforms.uSunDir = options.uSunDir;
     shader.uniforms.uFadeStart = options.uFadeStart;
     shader.uniforms.uFadeEnd = options.uFadeEnd;
+    shader.uniforms.uSnowParams = options.uSnowParams;
     shader.uniforms.uHorizonFogColor = options.uHorizonFogColor;
     shader.uniforms.uHorizonFogParams = options.uHorizonFogParams;
 
@@ -856,6 +866,8 @@ function createFloraMaterial(options: {
       'uniform float uFadeStart;',
       'uniform float uFadeEnd;',
       'varying mediump float vHorizonCamDist;',
+      snowOn ? 'uniform vec2 uSnowParams;' : '',
+      snowOn ? 'varying mediump float vSnowCap;' : '',
       options.glowing ? 'uniform vec3 uSunDir;' : '',
       options.glowing ? 'varying vec3 vFloraGlow;' : '',
     ]
@@ -867,9 +879,9 @@ function createFloraMaterial(options: {
     #ifdef USE_INSTANCING_COLOR
       vColor.rgb *= mix( vec3( 1.0 ), instanceColor.rgb, aTint );
       float mPhase = instanceMatrix[3].x * 0.37 + instanceMatrix[3].y * 0.53 + instanceMatrix[3].z * 0.41;
-      float mPulse = 1.1 + 0.3 * sin(uTime * 2.0944 + mPhase);
+      float mPulse = 0.48 + 0.14 * sin(uTime * 2.0944 + mPhase);
       vec3 mInstNormal = normalize(instanceMatrix[1].xyz);
-      float mNight = 1.0 + 1.5 * (1.0 - smoothstep(-0.3, 0.2, dot(mInstNormal, uSunDir)));
+      float mNight = 0.55 + 0.65 * (1.0 - smoothstep(-0.3, 0.2, dot(mInstNormal, uSunDir)));
       vFloraGlow = instanceColor.rgb * aTint * mPulse * mNight;
     #endif`
       : `#ifdef USE_INSTANCING_COLOR
@@ -886,6 +898,28 @@ function createFloraMaterial(options: {
             }`
         : '';
 
+    const snowVertSnippet = snowOn
+      ? `vec3 instUpS = normalize(instanceMatrix[1].xyz);
+          vec3 instPosS = instanceMatrix[3].xyz;
+          float instR = length(instPosS);
+          vec3 instDirS = instPosS / max(instR, 0.001);
+          float rawHS = clamp((instR - uSnowParams.x) * uSnowParams.y, -1.0, 1.0);
+          float tempS = clamp((1.0 - pow(max(abs(instDirS.y), 0.0001), 1.4)) - max(0.0, rawHS) * 0.35, 0.0, 1.0);
+          float snowLineS = mix(0.48, 0.90, tempS);
+          float biomeSnow = max(
+            smoothstep(snowLineS - 0.16, snowLineS + 0.14, rawHS),
+            smoothstep(0.28, 0.05, tempS)
+          );
+          vec3 wNormS = normalize(mat3(instanceMatrix) * normal);
+          float upFaceS = smoothstep(0.18, 0.64, dot(wNormS, instUpS));
+          ${
+            snowMinH > 0
+              ? `float hMaskS = smoothstep(${snowMinH.toFixed(2)}, ${(snowMinH + 0.18).toFixed(2)}, aWindH);`
+              : 'float hMaskS = 1.0;'
+          }
+          vSnowCap = biomeSnow * upFaceS * hMaskS * 0.94;`
+      : '';
+
     shader.vertexShader = shader.vertexShader
       .replace(
         '#include <color_pars_vertex>',
@@ -899,9 +933,11 @@ function createFloraMaterial(options: {
           vHorizonCamDist = distance(cameraPosition, (instanceMatrix * vec4(transformed, 1.0)).xyz);
           float fadeScale = 1.0 - smoothstep(uFadeStart, uFadeEnd, fadeDist);
           ${windSnippet}
+          ${snowVertSnippet}
           transformed *= fadeScale;
         #else
           vHorizonCamDist = distance(cameraPosition, (modelMatrix * vec4(transformed, 1.0)).xyz);
+          ${snowOn ? 'vSnowCap = 0.0;' : ''}
         #endif`,
       )
       .replace(
@@ -929,6 +965,7 @@ function createFloraMaterial(options: {
       'varying mediump float vHorizonCamDist;',
       'uniform mediump vec3 uHorizonFogColor;',
       'uniform mediump vec3 uHorizonFogParams;',
+      snowOn ? 'varying mediump float vSnowCap;' : '',
       options.glowing ? 'varying vec3 vFloraGlow;' : '',
     ]
       .filter(Boolean)
@@ -936,6 +973,15 @@ function createFloraMaterial(options: {
 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>\n${fragCommonExtra}`)
+      .replace(
+        '#include <color_fragment>',
+        snowOn
+          ? `#include <color_fragment>
+        if (vSnowCap > 0.001) {
+          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.86, 0.91, 0.97), vSnowCap);
+        }`
+          : '#include <color_fragment>',
+      )
       .replace(
         '#include <fog_fragment>',
         `#include <fog_fragment>
@@ -972,11 +1018,12 @@ export class FloraManager {
   private readonly uTreeFadeEnd = { value: 230 };
   private readonly uSmallFadeStart = { value: 150 * 0.82 };
   private readonly uSmallFadeEnd = { value: 150 };
+  private readonly uSnowParams = { value: new THREE.Vector2(360, 1 / 28) };
 
-  private readonly treeMat: THREE.MeshStandardMaterial;
-  private readonly smallPlantMat: THREE.MeshStandardMaterial;
-  private readonly rockMat: THREE.MeshStandardMaterial;
-  private readonly mushroomMat: THREE.MeshStandardMaterial;
+  private readonly treeMat: THREE.MeshLambertMaterial;
+  private readonly smallPlantMat: THREE.MeshLambertMaterial;
+  private readonly rockMat: THREE.MeshLambertMaterial;
+  private readonly mushroomMat: THREE.MeshLambertMaterial;
 
   // Primary meshes [speciesIdx * 3 + variantIdx] (trees here are LOD0 shadow-eligible)
   private readonly primaryMeshes: THREE.InstancedMesh[] = [];
@@ -1030,6 +1077,10 @@ export class FloraManager {
     SPECIES_LIST.length * VARIANTS_PER_SPECIES,
   );
   private readonly treeLod1Dirty = new Uint8Array(3);
+  private readonly speciesSigs = new Uint32Array(SPECIES_LIST.length);
+  private readonly prevSpeciesSigs = new Uint32Array(SPECIES_LIST.length);
+  private readonly speciesDirty = new Uint8Array(SPECIES_LIST.length);
+  private lastFillGlobalSig = 0;
   private hasPendingUploads = false;
   private readonly lastPrewarmDir = new THREE.Vector3(0, 1, 0);
   private prewarmCompletedForSpot = false;
@@ -1124,33 +1175,42 @@ export class FloraManager {
     this.treeMat = createFloraMaterial({
       cacheKey: 'flora-tree',
       windAmplitude: 0.04,
+      snowEnabled: true,
+      snowMinH: 0.1,
       uTime: this.uTime,
       uWind: this.uWind,
       uSunDir: this.uSunDir,
       uFadeStart: this.uTreeFadeStart,
       uFadeEnd: this.uTreeFadeEnd,
+      uSnowParams: this.uSnowParams,
       uHorizonFogColor: options.horizonFogColor,
       uHorizonFogParams: options.horizonFogParams,
     });
     this.smallPlantMat = createFloraMaterial({
       cacheKey: 'flora-small',
       windAmplitude: 0.07,
+      snowEnabled: true,
+      snowMinH: 0,
       uTime: this.uTime,
       uWind: this.uWind,
       uSunDir: this.uSunDir,
       uFadeStart: this.uSmallFadeStart,
       uFadeEnd: this.uSmallFadeEnd,
+      uSnowParams: this.uSnowParams,
       uHorizonFogColor: options.horizonFogColor,
       uHorizonFogParams: options.horizonFogParams,
     });
     this.rockMat = createFloraMaterial({
       cacheKey: 'flora-rock',
       windAmplitude: 0,
+      snowEnabled: true,
+      snowMinH: 0,
       uTime: this.uTime,
       uWind: this.uWind,
       uSunDir: this.uSunDir,
       uFadeStart: this.uSmallFadeStart,
       uFadeEnd: this.uSmallFadeEnd,
+      uSnowParams: this.uSnowParams,
       uHorizonFogColor: options.horizonFogColor,
       uHorizonFogParams: options.horizonFogParams,
     });
@@ -1163,6 +1223,7 @@ export class FloraManager {
       uSunDir: this.uSunDir,
       uFadeStart: this.uSmallFadeStart,
       uFadeEnd: this.uSmallFadeEnd,
+      uSnowParams: this.uSnowParams,
       uHorizonFogColor: options.horizonFogColor,
       uHorizonFogParams: options.horizonFogParams,
     });
@@ -1323,6 +1384,8 @@ export class FloraManager {
     }
     this.primaryDirty.fill(0);
     this.treeLod1Dirty.fill(0);
+    this.prevSpeciesSigs.fill(0);
+    this.lastFillGlobalSig = 0;
     this.hasPendingUploads = false;
     this.activeInstanceCount = 0;
     this.activeMeshCount = 0;
@@ -1458,7 +1521,6 @@ export class FloraManager {
 
       if (
         biome !== 'ocean' &&
-        biome !== 'ice' &&
         profile.density > 0 &&
         profile.entries.length > 0
       ) {
@@ -1905,7 +1967,11 @@ export class FloraManager {
     return true;
   }
 
-  public queryTrees(pos: THREE.Vector3, out: TreeCollider[]): number {
+  public queryTrees(
+    pos: THREE.Vector3,
+    out: TreeCollider[],
+    maxDist = 60,
+  ): number {
     if (this.cellCount === 0 || this.cachedPlanetRadius <= 0) return 0;
 
     let count = 0;
@@ -1916,7 +1982,7 @@ export class FloraManager {
       const group = entry.group;
       if (SPECIES_LIST[group.speciesIdx].category !== 'tree') continue;
 
-      const maxReach = 60 + group.radius;
+      const maxReach = maxDist + group.radius;
       const gdx = group.cx - pos.x;
       const gdy = group.cy - pos.y;
       const gdz = group.cz - pos.z;
@@ -2022,6 +2088,10 @@ export class FloraManager {
     );
 
     this.uTime.value += dt;
+    this.uSnowParams.value.set(
+      planet.planetRadius,
+      1 / Math.max(planet.maxHeight, 0.001),
+    );
     this.uWind.value =
       lowDetailMode || quality.qualityLevel >= 2 ? 0 : 1;
     if (sunDir) {
@@ -2251,7 +2321,11 @@ export class FloraManager {
         highAltChanged ||
         !this.wasVisible
       ) {
-        this.fillInstancedMeshes(effectiveDensityRatio, tFrameStart);
+        this.fillInstancedMeshes(
+          effectiveDensityRatio,
+          tFrameStart,
+          this.clearingDirty || this.harvestDirty || highAltChanged || !this.wasVisible,
+        );
         this.lastFillSignature = sig;
         this.clearingDirty = false;
         this.harvestDirty = false;
@@ -2504,10 +2578,25 @@ export class FloraManager {
   private fillInstancedMeshes(
     qualityDensityRatio: number,
     budgetStartMs: number,
+    forceAll = false,
   ): void {
-    this.primaryCounts.fill(0);
-    this.treeLod1Counts.fill(0);
+    let globalSig = 0x811c9dc5;
+    globalSig = Math.imul(
+      globalSig ^ Math.round(qualityDensityRatio * 100),
+      0x01000193,
+    );
+    globalSig = Math.imul(
+      globalSig ^ (this.clearingActive ? 1 : 0),
+      0x01000193,
+    );
+    globalSig = Math.imul(globalSig ^ this.harvestVersion, 0x01000193);
+    globalSig = globalSig >>> 0;
 
+    const globalChanged = forceAll || globalSig !== this.lastFillGlobalSig;
+    this.lastFillGlobalSig = globalSig;
+
+    // Hash visible cached groups per species so unchanged species skip CPU copies & GPU uploads
+    this.speciesSigs.fill(0x811c9dc5);
     let groupsLod0 = 0;
     let groupsLod1 = 0;
 
@@ -2517,14 +2606,59 @@ export class FloraManager {
       const gen = this.groupCache.get(group.id);
       if (!gen || gen.count === 0) continue;
 
-      // Refresh LRU position
-      this.groupCache.delete(group.id);
-      this.groupCache.set(group.id, gen);
-
       if (entry.lod === 0) groupsLod0++;
       else groupsLod1++;
 
       const spIdx = group.speciesIdx;
+      this.speciesSigs[spIdx] =
+        Math.imul(
+          this.speciesSigs[spIdx] ^ (group.id * 4 + entry.lod + 1),
+          0x01000193,
+        ) >>> 0;
+    }
+
+    let anySpeciesDirty = false;
+    for (let spIdx = 0; spIdx < SPECIES_LIST.length; spIdx++) {
+      const dirty =
+        globalChanged || this.speciesSigs[spIdx] !== this.prevSpeciesSigs[spIdx]
+          ? 1
+          : 0;
+      this.speciesDirty[spIdx] = dirty;
+      if (dirty) {
+        anySpeciesDirty = true;
+        const baseSlot = spIdx * VARIANTS_PER_SPECIES;
+        for (let v = 0; v < VARIANTS_PER_SPECIES; v++) {
+          this.primaryCounts[baseSlot + v] = 0;
+        }
+        if (spIdx < this.treeLod1Counts.length) {
+          this.treeLod1Counts[spIdx] = 0;
+        }
+      }
+    }
+
+    if (!anySpeciesDirty) {
+      this.statsGroupsLod0 = groupsLod0;
+      this.statsGroupsLod1 = groupsLod1;
+      this.statsGroupsActive = groupsLod0 + groupsLod1;
+      return;
+    }
+
+    const refreshLru = this.groupCache.size >= 360;
+
+    for (let g = 0; g < this.visibleGroups.length; g++) {
+      const entry = this.visibleGroups[g];
+      const group = entry.group;
+      const spIdx = group.speciesIdx;
+      if (this.speciesDirty[spIdx] === 0) continue;
+
+      const gen = this.groupCache.get(group.id);
+      if (!gen || gen.count === 0) continue;
+
+      if (refreshLru) {
+        this.groupCache.delete(group.id);
+        this.groupCache.set(group.id, gen);
+      }
+
       const isTreeLod1 =
         SPECIES_LIST[spIdx].category === 'tree' && entry.lod === 1;
       const baseSlot = spIdx * VARIANTS_PER_SPECIES;
@@ -2606,32 +2740,46 @@ export class FloraManager {
       }
     }
 
-    this.hasPendingUploads = false;
-    for (let i = 0; i < this.primaryMeshes.length; i++) {
-      const mesh = this.primaryMeshes[i];
-      const count = this.primaryCounts[i];
-      if (count === 0) {
-        mesh.count = 0;
-        mesh.visible = false;
-        this.primaryDirty[i] = 0;
-      } else {
-        this.primaryDirty[i] = 1;
-        this.hasPendingUploads = true;
+    let pending = false;
+    for (let spIdx = 0; spIdx < SPECIES_LIST.length; spIdx++) {
+      this.prevSpeciesSigs[spIdx] = this.speciesSigs[spIdx];
+      const spDirty = this.speciesDirty[spIdx] !== 0;
+      const baseSlot = spIdx * VARIANTS_PER_SPECIES;
+      for (let v = 0; v < VARIANTS_PER_SPECIES; v++) {
+        const i = baseSlot + v;
+        if (spDirty) {
+          const mesh = this.primaryMeshes[i];
+          const count = this.primaryCounts[i];
+          if (count === 0) {
+            mesh.count = 0;
+            mesh.visible = false;
+            this.primaryDirty[i] = 0;
+          } else {
+            this.primaryDirty[i] = 1;
+            pending = true;
+          }
+        } else if (this.primaryDirty[i] !== 0) {
+          pending = true;
+        }
+      }
+      if (spIdx < this.treeLod1Meshes.length) {
+        if (spDirty) {
+          const mesh = this.treeLod1Meshes[spIdx];
+          const count = this.treeLod1Counts[spIdx];
+          if (count === 0) {
+            mesh.count = 0;
+            mesh.visible = false;
+            this.treeLod1Dirty[spIdx] = 0;
+          } else {
+            this.treeLod1Dirty[spIdx] = 1;
+            pending = true;
+          }
+        } else if (this.treeLod1Dirty[spIdx] !== 0) {
+          pending = true;
+        }
       }
     }
-
-    for (let i = 0; i < this.treeLod1Meshes.length; i++) {
-      const mesh = this.treeLod1Meshes[i];
-      const count = this.treeLod1Counts[i];
-      if (count === 0) {
-        mesh.count = 0;
-        mesh.visible = false;
-        this.treeLod1Dirty[i] = 0;
-      } else {
-        this.treeLod1Dirty[i] = 1;
-        this.hasPendingUploads = true;
-      }
-    }
+    this.hasPendingUploads = pending;
 
     this.statsGroupsLod0 = groupsLod0;
     this.statsGroupsLod1 = groupsLod1;

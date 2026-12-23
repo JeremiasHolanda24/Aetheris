@@ -18,6 +18,12 @@ export class SoundEngine {
 
   private reentrySource: AudioBufferSourceNode | null = null;
   private reentryGain: GainNode | null = null;
+  private thrusterNoiseSrc: AudioBufferSourceNode | null = null;
+  private thrusterFilter: BiquadFilterNode | null = null;
+  private thrusterOsc: OscillatorNode | null = null;
+  private thrusterSubGain: GainNode | null = null;
+  private thrusterGain: GainNode | null = null;
+  private thrusterNoiseBuffer: AudioBuffer | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private lastLaserTime = 0;
   private muted = false;
@@ -126,6 +132,26 @@ export class SoundEngine {
     return buffer;
   }
 
+  private getThrusterNoiseBuffer(ctx: AudioContext): AudioBuffer {
+    if (this.thrusterNoiseBuffer) return this.thrusterNoiseBuffer;
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 1.5));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    // Warm pink-ish filtered noise for smooth rocket/jetpack roar without harsh hiss
+    let b0 = 0;
+    let b1 = 0;
+    let b2 = 0;
+    for (let i = 0; i < length; i++) {
+      const white = Math.random() * 2 - 1;
+      b0 = 0.997 * b0 + white * 0.029;
+      b1 = 0.985 * b1 + white * 0.032;
+      b2 = 0.950 * b2 + white * 0.048;
+      data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.08) * 1.9));
+    }
+    this.thrusterNoiseBuffer = buffer;
+    return buffer;
+  }
+
   public playLaser(): void {
     this.unlock();
     if (
@@ -149,8 +175,8 @@ export class SoundEngine {
     source.playbackRate.value = 0.96 + Math.random() * 0.09;
 
     const shotGain = this.ctx.createGain();
-    shotGain.gain.setValueAtTime(0.42, now);
-    shotGain.gain.exponentialRampToValueAtTime(0.01, now + Math.min(this.laserBuffer.duration, 1.35));
+    shotGain.gain.setValueAtTime(0.14, now);
+    shotGain.gain.exponentialRampToValueAtTime(0.006, now + Math.min(this.laserBuffer.duration, 1.1));
 
     source.connect(shotGain);
     shotGain.connect(this.compressor);
@@ -653,7 +679,7 @@ export class SoundEngine {
 
     if (this.reentryGain && this.reentrySource) {
       const targetVol = active
-        ? Math.min(0.85, 0.14 + reentryIntensity * 0.72)
+        ? Math.min(0.28, 0.04 + reentryIntensity * 0.24)
         : 0;
       this.reentryGain.gain.setTargetAtTime(targetVol, now, active ? 0.14 : 0.22);
       this.reentrySource.playbackRate.setTargetAtTime(
@@ -676,9 +702,128 @@ export class SoundEngine {
     }
   }
 
+  public updateThrusters(
+    thrustPower: number,
+    isBoosting: boolean,
+    isJetpack = false,
+  ): void {
+    if (
+      this.disposed ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const p = Math.max(0, Math.min(1, thrustPower));
+    const active = !this.muted && !this.paused && p > 0.02;
+
+    if (active && !this.thrusterGain) {
+      const noiseSrc = this.ctx.createBufferSource();
+      noiseSrc.buffer = this.getThrusterNoiseBuffer(this.ctx);
+      noiseSrc.loop = true;
+
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(isJetpack ? 520 : 280, now);
+      filter.Q.value = isJetpack ? 2.2 : 1.8;
+
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(isJetpack ? 110 : 54, now);
+
+      const subGain = this.ctx.createGain();
+      subGain.gain.setValueAtTime(isJetpack ? 0.22 : 0.42, now);
+
+      const master = this.ctx.createGain();
+      master.gain.setValueAtTime(0.001, now);
+
+      noiseSrc.connect(filter);
+      filter.connect(master);
+      osc.connect(subGain);
+      subGain.connect(master);
+      master.connect(this.compressor);
+
+      noiseSrc.start(now);
+      osc.start(now);
+
+      this.thrusterNoiseSrc = noiseSrc;
+      this.thrusterFilter = filter;
+      this.thrusterOsc = osc;
+      this.thrusterSubGain = subGain;
+      this.thrusterGain = master;
+    }
+
+    if (
+      this.thrusterGain &&
+      this.thrusterFilter &&
+      this.thrusterOsc &&
+      this.thrusterSubGain
+    ) {
+      const targetVol = active
+        ? isJetpack
+          ? Math.min(0.12, 0.025 + p * 0.09)
+          : Math.min(0.20, 0.03 + p * 0.11 + (isBoosting ? 0.06 : 0))
+        : 0;
+      const targetCut = isJetpack
+        ? 480 + p * 720
+        : 260 + p * 540 + (isBoosting ? 380 : 0);
+      const targetOsc = isJetpack
+        ? 105 + p * 65
+        : 50 + p * 46 + (isBoosting ? 34 : 0);
+
+      this.thrusterGain.gain.setTargetAtTime(targetVol, now, active ? 0.07 : 0.12);
+      this.thrusterFilter.frequency.setTargetAtTime(targetCut, now, 0.08);
+      this.thrusterFilter.Q.setTargetAtTime(isJetpack ? 2.2 : 1.8, now, 0.08);
+      this.thrusterOsc.frequency.setTargetAtTime(targetOsc, now, 0.08);
+      this.thrusterSubGain.gain.setTargetAtTime(isJetpack ? 0.22 : 0.42, now, 0.08);
+
+      if (!active && this.thrusterGain.gain.value < 0.004) {
+        this.stopThrusterNodes();
+      }
+    }
+  }
+
+  private stopThrusterNodes(): void {
+    if (this.thrusterNoiseSrc) {
+      try {
+        this.thrusterNoiseSrc.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      this.thrusterNoiseSrc.disconnect();
+      this.thrusterNoiseSrc = null;
+    }
+    if (this.thrusterOsc) {
+      try {
+        this.thrusterOsc.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      this.thrusterOsc.disconnect();
+      this.thrusterOsc = null;
+    }
+    if (this.thrusterFilter) {
+      this.thrusterFilter.disconnect();
+      this.thrusterFilter = null;
+    }
+    if (this.thrusterSubGain) {
+      this.thrusterSubGain.disconnect();
+      this.thrusterSubGain = null;
+    }
+    if (this.thrusterGain) {
+      this.thrusterGain.disconnect();
+      this.thrusterGain = null;
+    }
+  }
+
   public dispose(): void {
     this.disposed = true;
     this.noiseBuffer = null;
+    this.thrusterNoiseBuffer = null;
+    this.stopThrusterNodes();
     if (this.reentrySource) {
       try {
         this.reentrySource.stop();

@@ -8,6 +8,7 @@ import {
   Eye,
   Flame,
   Fuel,
+  Home,
   LocateFixed,
   Maximize2,
   Minimize2,
@@ -66,6 +67,17 @@ export interface TelemetryHeaderHandle {
     reserveMode: boolean,
   ) => void;
   updateSonarCooldown: (cooldownProgress: number, cooldownSec: number) => void;
+  updateFastTelemetry: (
+    speed: number,
+    altitude: number,
+    inSpace: boolean,
+    atmospherePct: number,
+    isBoosting: boolean,
+    turboCharge: number,
+    turboExhausted: boolean,
+    fps: number,
+    playerMode: TelemetrySnapshot['playerMode'],
+  ) => void;
 }
 
 const SONAR_RING_CIRCUMFERENCE = 2 * Math.PI * 14;
@@ -117,6 +129,28 @@ export const TelemetryHeader = React.memo(
       const lastFuelTierRef = useRef<number>(-1);
       const lastHullPctRef = useRef<number>(-1);
       const lastHullTierRef = useRef<number>(-1);
+
+      const speedWrapRef = useRef<HTMLDivElement | null>(null);
+      const speedSegRefs = useRef<Array<HTMLSpanElement | null>>([]);
+      const speedTextRef = useRef<HTMLElement | null>(null);
+      const turboWrapRef = useRef<HTMLDivElement | null>(null);
+      const turboIconRef = useRef<HTMLSpanElement | null>(null);
+      const turboBarRef = useRef<HTMLDivElement | null>(null);
+      const altTextRef = useRef<HTMLElement | null>(null);
+      const spaceSpanRef = useRef<HTMLElement | null>(null);
+      const atmoSpanRef = useRef<HTMLSpanElement | null>(null);
+      const atmoTextRef = useRef<HTMLElement | null>(null);
+      const fpsTextRef = useRef<HTMLSpanElement | null>(null);
+
+      const lastSpeedNumRef = useRef<number>(-1);
+      const lastSpeedFilledRef = useRef<number>(-1);
+      const lastSpeedBoostRef = useRef<boolean | null>(null);
+      const lastTurboPctRef = useRef<number>(-1);
+      const lastTurboTierRef = useRef<number>(-1);
+      const lastAltNumRef = useRef<number>(-1);
+      const lastInSpaceRef = useRef<boolean | null>(null);
+      const lastAtmoPctRef = useRef<number>(-1);
+      const lastFpsNumRef = useRef<number>(-1);
 
       const applyFuelHullDom = (
         fuel: number,
@@ -204,13 +238,12 @@ export const TelemetryHeader = React.memo(
         updateSonarCooldown: (cooldownProgress: number, cooldownSec: number) => {
           const clamped = Math.min(1, Math.max(0, cooldownProgress));
           const ready = clamped >= 0.999 && cooldownSec <= 0.05;
-          const offsetBucket = Math.round(
-            SONAR_RING_CIRCUMFERENCE * (1 - clamped) * 2,
-          ) / 2;
+          const offsetBucket =
+            Math.round((SONAR_RING_CIRCUMFERENCE * (1 - clamped)) / 2) * 2;
 
           if (sonarRingRef.current && offsetBucket !== lastSonarOffsetRef.current) {
             lastSonarOffsetRef.current = offsetBucket;
-            sonarRingRef.current.style.strokeDashoffset = `${offsetBucket.toFixed(1)}`;
+            sonarRingRef.current.style.strokeDashoffset = `${offsetBucket.toFixed(0)}`;
           }
 
           if (ready !== lastSonarReadyRef.current) {
@@ -231,6 +264,122 @@ export const TelemetryHeader = React.memo(
           if (sonarTextRef.current && secCeil !== lastSonarSecRef.current) {
             lastSonarSecRef.current = secCeil;
             sonarTextRef.current.textContent = secCeil > 0 ? `${secCeil}s` : 'Sonar';
+          }
+        },
+        updateFastTelemetry: (
+          speed,
+          altitude,
+          inSpace,
+          atmospherePct,
+          isBoosting,
+          turboCharge,
+          turboExhausted,
+          fps,
+          playerMode,
+        ) => {
+          const speedRounded = Math.round(speed);
+          if (speedRounded !== lastSpeedNumRef.current) {
+            lastSpeedNumRef.current = speedRounded;
+            if (speedTextRef.current) {
+              speedTextRef.current.textContent = String(speedRounded);
+            }
+            if (speedWrapRef.current) {
+              speedWrapRef.current.setAttribute(
+                'aria-label',
+                `Velocidade ${speedRounded} metros por segundo`,
+              );
+            }
+          }
+
+          const maxRef = playerMode === 'character' ? 30 : 120;
+          const filledSegs = Math.round(
+            Math.min(1, Math.max(0, speed / maxRef)) * 12,
+          );
+          if (
+            filledSegs !== lastSpeedFilledRef.current ||
+            isBoosting !== lastSpeedBoostRef.current
+          ) {
+            lastSpeedFilledRef.current = filledSegs;
+            lastSpeedBoostRef.current = isBoosting;
+            const activeColor = isBoosting ? '#fbbf24' : '#38bdf8';
+            const segs = speedSegRefs.current;
+            for (let i = 0; i < 12; i++) {
+              const el = segs[i];
+              if (!el) continue;
+              el.style.backgroundColor =
+                i < filledSegs
+                  ? i >= 9
+                    ? '#f59e0b'
+                    : activeColor
+                  : 'rgba(148, 163, 184, 0.2)';
+            }
+          }
+
+          const turboPct = Math.round(
+            Math.min(1, Math.max(0, turboCharge)) * 100,
+          );
+          if (turboPct !== lastTurboPctRef.current) {
+            lastTurboPctRef.current = turboPct;
+            if (turboBarRef.current) {
+              turboBarRef.current.style.width = `${turboPct}%`;
+            }
+            if (turboWrapRef.current) {
+              turboWrapRef.current.setAttribute(
+                'aria-label',
+                `Carga do turbo ${turboPct} por cento`,
+              );
+            }
+          }
+          const turboTier = turboExhausted ? 2 : isBoosting ? 1 : 0;
+          if (turboTier !== lastTurboTierRef.current) {
+            lastTurboTierRef.current = turboTier;
+            if (turboIconRef.current) {
+              turboIconRef.current.style.color =
+                turboTier === 2
+                  ? '#fb7185'
+                  : turboTier === 1
+                    ? '#fcd34d'
+                    : 'rgba(251, 191, 36, 0.8)';
+            }
+            if (turboBarRef.current) {
+              turboBarRef.current.style.backgroundColor =
+                turboTier === 2
+                  ? '#f43f5e'
+                  : turboTier === 1
+                    ? '#fcd34d'
+                    : '#fbbf24';
+            }
+          }
+
+          const altRounded = Math.round(altitude);
+          if (altRounded !== lastAltNumRef.current) {
+            lastAltNumRef.current = altRounded;
+            if (altTextRef.current) {
+              altTextRef.current.textContent = String(altRounded);
+            }
+          }
+
+          if (inSpace !== lastInSpaceRef.current) {
+            lastInSpaceRef.current = inSpace;
+            if (spaceSpanRef.current) {
+              spaceSpanRef.current.style.display = inSpace ? 'inline' : 'none';
+            }
+            if (atmoSpanRef.current) {
+              atmoSpanRef.current.style.display = inSpace ? 'none' : 'inline';
+            }
+          }
+          if (!inSpace && atmospherePct !== lastAtmoPctRef.current) {
+            lastAtmoPctRef.current = atmospherePct;
+            if (atmoTextRef.current) {
+              atmoTextRef.current.textContent = `${atmospherePct}%`;
+            }
+          }
+
+          if (fps !== lastFpsNumRef.current) {
+            lastFpsNumRef.current = fps;
+            if (fpsTextRef.current) {
+              fpsTextRef.current.textContent = `${fps} FPS`;
+            }
           }
         },
       }));
@@ -270,43 +419,33 @@ export const TelemetryHeader = React.memo(
           }}
         >
           <div className="pointer-events-auto bg-[#090c16]/90 border border-white/10 rounded-lg px-3 py-1.5 sm:px-4 sm:py-2 flex flex-wrap items-center gap-x-2.5 sm:gap-x-3 gap-y-1">
-            {(() => {
-              const maxRef = telemetry.playerMode === 'character' ? 30 : 120;
-              const barRatio = Math.min(1, Math.max(0, telemetry.speed / maxRef));
-              const totalSegs = 12;
-              const filledSegs = Math.round(barRatio * totalSegs);
-              return (
-                <div
-                  className="flex items-center gap-2 shrink-0"
-                  aria-label={`Velocidade ${Math.round(telemetry.speed)} metros por segundo`}
+            <div
+              ref={speedWrapRef}
+              className="flex items-center gap-2 shrink-0"
+              aria-label={`Velocidade ${Math.round(telemetry.speed)} metros por segundo`}
+            >
+              <div className="flex items-center gap-[2.5px]" aria-hidden="true">
+                {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((idx) => (
+                  <span
+                    key={idx}
+                    ref={(el) => {
+                      speedSegRefs.current[idx] = el;
+                    }}
+                    className="block w-[4px] sm:w-[5px] h-3 sm:h-3.5"
+                    style={{ backgroundColor: 'rgba(148, 163, 184, 0.2)' }}
+                  />
+                ))}
+              </div>
+              <span className="text-[11px] sm:text-xs font-mono-tabular text-slate-300">
+                <strong
+                  ref={speedTextRef}
+                  className="text-slate-100 font-medium"
                 >
-                  <div className="flex items-center gap-[2.5px]" aria-hidden="true">
-                    {Array.from({ length: totalSegs }, (_, idx) => {
-                      const filled = idx < filledSegs;
-                      const segClass = filled
-                        ? idx >= 9
-                          ? 'bg-amber-500'
-                          : telemetry.isBoosting
-                            ? 'bg-amber-400'
-                            : 'bg-sky-400'
-                        : 'bg-slate-400/20';
-                      return (
-                        <span
-                          key={idx}
-                          className={`block w-[4px] sm:w-[5px] h-3 sm:h-3.5 ${segClass}`}
-                        />
-                      );
-                    })}
-                  </div>
-                  <span className="text-[11px] sm:text-xs font-mono-tabular text-slate-300">
-                    <strong className="text-slate-100 font-medium">
-                      {Math.round(telemetry.speed)}
-                    </strong>{' '}
-                    m/s
-                  </span>
-                </div>
-              );
-            })()}
+                  {Math.round(telemetry.speed)}
+                </strong>{' '}
+                m/s
+              </span>
+            </div>
             <span className="text-slate-600" aria-hidden="true">
               ·
             </span>
@@ -314,32 +453,26 @@ export const TelemetryHeader = React.memo(
             {telemetry.playerMode === 'ship' && (
               <>
                 <div
+                  ref={turboWrapRef}
                   className="flex items-center gap-1.5 shrink-0"
                   title="Carga do Turbo (Espaço / Shift)"
                   aria-label={`Carga do turbo ${Math.round(telemetry.turboCharge * 100)} por cento`}
                 >
-                  <Flame
-                    className={`w-3.5 h-3.5 ${
-                      telemetry.turboExhausted
-                        ? 'text-rose-400'
-                        : telemetry.isBoosting
-                          ? 'text-amber-300'
-                          : 'text-amber-400/80'
-                    }`}
-                  />
+                  <span
+                    ref={turboIconRef}
+                    style={{ color: 'rgba(251, 191, 36, 0.8)' }}
+                  >
+                    <Flame className="w-3.5 h-3.5" />
+                  </span>
                   <div className="w-10 sm:w-12 h-2 rounded-sm bg-slate-400/20 overflow-hidden">
                     <div
-                      className={`h-full transition-[width] duration-75 ${
-                        telemetry.turboExhausted
-                          ? 'bg-rose-500'
-                          : telemetry.isBoosting
-                            ? 'bg-amber-300'
-                            : 'bg-amber-400'
-                      }`}
+                      ref={turboBarRef}
+                      className="h-full"
                       style={{
                         width: `${Math.round(
                           Math.min(1, Math.max(0, telemetry.turboCharge)) * 100,
                         )}%`,
+                        backgroundColor: '#fbbf24',
                       }}
                     />
                   </div>
@@ -398,7 +531,7 @@ export const TelemetryHeader = React.memo(
         <div className="flex flex-wrap items-center gap-x-2 sm:gap-x-2.5 gap-y-0.5 text-[11px] sm:text-xs text-slate-300 font-mono-tabular">
           <span>
             ALT{' '}
-            <strong className="text-slate-100 font-medium">
+            <strong ref={altTextRef} className="text-slate-100 font-medium">
               {telemetry.altitude.toFixed(0)}
             </strong>{' '}
             m
@@ -407,16 +540,25 @@ export const TelemetryHeader = React.memo(
             ·
           </span>
           <span>
-            {telemetry.inSpace ? (
-              <strong className="text-sky-300 font-medium">ESPAÇO</strong>
-            ) : (
-              <>
-                ATM{' '}
-                <strong className="text-emerald-300 font-medium">
-                  {telemetry.atmospherePct}%
-                </strong>
-              </>
-            )}
+            <strong
+              ref={spaceSpanRef}
+              className="text-sky-300 font-medium"
+              style={{ display: telemetry.inSpace ? 'inline' : 'none' }}
+            >
+              ESPAÇO
+            </strong>
+            <span
+              ref={atmoSpanRef}
+              style={{ display: telemetry.inSpace ? 'none' : 'inline' }}
+            >
+              ATM{' '}
+              <strong
+                ref={atmoTextRef}
+                className="text-emerald-300 font-medium"
+              >
+                {telemetry.atmospherePct}%
+              </strong>
+            </span>
           </span>
           <span className="text-slate-600" aria-hidden="true">
             ·
@@ -634,6 +776,7 @@ export const TelemetryHeader = React.memo(
 
         {showFps && (
           <span
+            ref={fpsTextRef}
             className="px-2 py-1 text-[10px] font-mono-tabular text-slate-400 bg-[#090c16]/85 border border-white/10 rounded-md whitespace-nowrap shrink-0"
             title="FPS médio (~1s)"
           >
@@ -691,6 +834,8 @@ interface ControlDockProps {
   onTeleportStationTestSpot: (spot: StationTestSpot) => void;
   onAuditStationColliders: () => void;
   onScanStationLightLeaks: () => void;
+  showReturnToTitle?: boolean;
+  onReturnToTitle?: () => void;
 }
 
 type DockTab = 'flight' | 'planet' | 'backdrop' | 'camera';
@@ -796,6 +941,8 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
     onTeleportStationTestSpot,
     onAuditStationColliders,
     onScanStationLightLeaks,
+    showReturnToTitle = false,
+    onReturnToTitle,
   }) => {
     const [activeTab, setActiveTab] = useState<DockTab>('flight');
     const [confirmNewGame, setConfirmNewGame] = useState(false);
@@ -952,6 +1099,17 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
+              {showReturnToTitle && onReturnToTitle && (
+                <button
+                  type="button"
+                  onClick={onReturnToTitle}
+                  className="px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:text-white bg-slate-900 hover:bg-slate-800 border border-white/15 rounded-md transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer"
+                  title="Voltar para a tela inicial"
+                >
+                  <Home className="w-3.5 h-3.5 text-sky-400" />
+                  <span>Tela inicial</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onCloseDock}

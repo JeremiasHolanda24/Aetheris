@@ -155,8 +155,7 @@ function mergeColoredGeometries(
   return merged;
 }
 
-let loggedShipMeshStats = false;
-let loggedBeaconMeshStats = false;
+
 
 function makeBox(
   w: number,
@@ -506,6 +505,7 @@ function buildHullSurfaceTube(
   tubeRadius: number,
   radialPad = 0.002,
   tubularSegments = 24,
+  radialSegments = 7,
 ): THREE.TubeGeometry {
   const pts = samples.map(([t, theta]) =>
     hullSurfacePointAt(t, theta, radialPad),
@@ -514,7 +514,7 @@ function buildHullSurfaceTube(
     new THREE.CatmullRomCurve3(pts, false),
     tubularSegments,
     tubeRadius,
-    7,
+    radialSegments,
     false,
   );
 }
@@ -523,11 +523,13 @@ function buildCanopyEllipsoidRib(
   uZ: number,
   tubeRadius: number,
   radialPad = 0.002,
+  tubularSegments = 18,
+  radialSegments = 6,
 ): THREE.TubeGeometry {
   const z = -0.39 + 0.9 * uZ;
   const ringScale = Math.sqrt(Math.max(0.02, 1 - uZ * uZ));
   const pts: THREE.Vector3[] = [];
-  const steps = 14;
+  const steps = Math.max(8, Math.round(tubularSegments * 0.78));
   for (let i = 0; i <= steps; i++) {
     const a = THREE.MathUtils.lerp(-Math.PI * 0.48, Math.PI * 0.48, i / steps);
     const x = (0.495 + radialPad) * ringScale * Math.sin(a);
@@ -536,14 +538,17 @@ function buildCanopyEllipsoidRib(
   }
   return new THREE.TubeGeometry(
     new THREE.CatmullRomCurve3(pts, false),
-    18,
+    tubularSegments,
     tubeRadius,
-    6,
+    radialSegments,
     false,
   );
 }
 
-function buildCockpitCoamingCurve(): THREE.TubeGeometry {
+function buildCockpitCoamingCurve(
+  tubularSegments = 36,
+  radialSegments = 8,
+): THREE.TubeGeometry {
   // Sample exact rim points along the carved fuselage boundary so gold coaming sits flush with zero gaps
   const pts: THREE.Vector3[] = [];
   const tForZ = (zTarget: number) =>
@@ -577,9 +582,9 @@ function buildCockpitCoamingCurve(): THREE.TubeGeometry {
 
   return new THREE.TubeGeometry(
     new THREE.CatmullRomCurve3(pts, true),
-    36,
+    tubularSegments,
     0.018,
-    8,
+    radialSegments,
     true,
   );
 }
@@ -590,6 +595,7 @@ function makeExtrudedSideShape(
   depth: number,
   bevelThickness: number,
   bevelSize: number,
+  bevelSegments = 2,
 ): THREE.BufferGeometry {
   const shape = new THREE.Shape();
   const ordered =
@@ -602,12 +608,40 @@ function makeExtrudedSideShape(
 
   const geo = new THREE.ExtrudeGeometry(shape, {
     depth,
-    bevelEnabled: true,
+    bevelEnabled: bevelSegments > 0,
     bevelThickness,
     bevelSize,
-    bevelSegments: 2,
+    bevelSegments: Math.max(1, bevelSegments),
   });
   geo.rotateX(Math.PI / 2);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Builds a vertical swept fin extruded along X (symmetric around x=0). */
+function makeVerticalFinGeo(
+  pts: Array<[number, number]>,
+  thickness: number,
+  bevel = 0.012,
+  bevelSegments = 1,
+): THREE.BufferGeometry {
+  const shape = new THREE.Shape();
+  // Map shape X -> -Z (so larger z goes aft cleanly), shape Y -> +Y
+  shape.moveTo(-pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    shape.lineTo(-pts[i][0], pts[i][1]);
+  }
+  shape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: thickness,
+    bevelEnabled: bevelSegments > 0 && bevel > 0,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments,
+  });
+  geo.translate(0, 0, -thickness * 0.5);
+  geo.rotateY(Math.PI / 2);
   geo.computeVertexNormals();
   return geo;
 }
@@ -631,47 +665,91 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     return t;
   };
 
+  // Mobile-first segment budgets cut ship triangles by >50% while preserving the sculpted Solaris silhouette
+  const segHullRings = isMobileOrSoftware ? 20 : 36;
+  const segHull = isMobileOrSoftware ? 18 : 32;
+  const segNoseRings = isMobileOrSoftware ? 4 : 6;
+  const segNose = isMobileOrSoftware ? 12 : 18;
+  const segTubeRad = isMobileOrSoftware ? 4 : 7;
+  const segTube = (desktop: number) =>
+    isMobileOrSoftware ? Math.max(6, Math.round(desktop * 0.55)) : desktop;
+  const bevelSegs = isMobileOrSoftware ? 1 : 2;
+  const segNozzle = isMobileOrSoftware ? 9 : 14;
+  const segPodNozzle = isMobileOrSoftware ? 8 : 12;
+  const segCanopyW = isMobileOrSoftware ? 14 : 22;
+  const segCanopyH = isMobileOrSoftware ? 9 : 14;
+  const segPilot = isMobileOrSoftware ? 6 : 8;
+  const segHelmet = isMobileOrSoftware ? 10 : 14;
+  const segShield = isMobileOrSoftware ? 14 : 20;
+  const segFlameCore = isMobileOrSoftware ? 7 : 10;
+  const segFlameOuter = isMobileOrSoftware ? 8 : 12;
+  const segGearCyl = isMobileOrSoftware ? 6 : 8;
+  const segGearFoot = isMobileOrSoftware ? 8 : 10;
+
   const shipAtlasTex = trackTex(createShipAtlasTexture());
 
   const shipPaintedMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      map: shipAtlasTex,
-      color: 0xffffff,
-      vertexColors: true,
-      metalness: 0.15,
-      roughness: 0.30,
-      envMapIntensity: 1.0,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          map: shipAtlasTex,
+          color: 0xffffff,
+          vertexColors: true,
+        })
+      : new THREE.MeshStandardMaterial({
+          map: shipAtlasTex,
+          color: 0xffffff,
+          vertexColors: true,
+          metalness: 0.15,
+          roughness: 0.30,
+          envMapIntensity: 1.0,
+        }),
   );
 
   const brightMetalMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      metalness: 0.88,
-      roughness: 0.25,
-      envMapIntensity: 1.38,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          emissive: 0x261f14,
+          emissiveIntensity: 0.22,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          metalness: 0.88,
+          roughness: 0.25,
+          envMapIntensity: 1.38,
+        }),
   );
 
   const darkTrimMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      metalness: 0.58,
-      roughness: 0.54,
-      envMapIntensity: 0.72,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          metalness: 0.58,
+          roughness: 0.54,
+          envMapIntensity: 0.72,
+        }),
   );
 
   const pilotSuitMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      vertexColors: true,
-      roughness: 0.46,
-      metalness: 0.14,
-      envMapIntensity: 0.85,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          vertexColors: true,
+          roughness: 0.46,
+          metalness: 0.14,
+          envMapIntensity: 0.85,
+        }),
   );
 
   const cockpitAccentMat = trackMat(
@@ -681,25 +759,41 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   );
 
   const pilotVisorMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x9fd8ff,
-      emissive: 0x0b2239,
-      emissiveIntensity: 0.22,
-      metalness: 0.2,
-      roughness: 0.08,
-      envMapIntensity: 1.5,
-      transparent: true,
-      opacity: 0.36,
-      depthWrite: false,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0x9fd8ff,
+          emissive: 0x164e7a,
+          emissiveIntensity: 0.42,
+          transparent: true,
+          opacity: 0.40,
+          depthWrite: false,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x9fd8ff,
+          emissive: 0x0b2239,
+          emissiveIntensity: 0.22,
+          metalness: 0.2,
+          roughness: 0.08,
+          envMapIntensity: 1.5,
+          transparent: true,
+          opacity: 0.36,
+          depthWrite: false,
+        }),
   );
 
-  // Dynamic Cockpit MFD CanvasTextures (Left Speed, Center Attitude/Radar, Right Altitude)
-  const createInstrumentScreen = (w = 512, h = 384) => {
+  // Dynamic Cockpit MFD CanvasTextures (logical 512x384 scaled onto 256x192 GPU textures = 75% less upload/fill)
+  const MFD_LOGICAL_W = 512;
+  const MFD_LOGICAL_H = 384;
+  const MFD_TEX_W = 256;
+  const MFD_TEX_H = 192;
+  const createInstrumentScreen = (w = MFD_TEX_W, h = MFD_TEX_H) => {
     const canvas = document.createElement('canvas');
     canvas.width = w;
     canvas.height = h;
     const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.scale(w / MFD_LOGICAL_W, h / MFD_LOGICAL_H);
+    }
     const tex = trackTex(new THREE.CanvasTexture(canvas));
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.generateMipmaps = false;
@@ -714,14 +808,17 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     return { canvas, ctx, tex, mat };
   };
 
-  const speedScreen = createInstrumentScreen(512, 384);
-  const altScreen = createInstrumentScreen(512, 384);
+  const speedScreen = createInstrumentScreen();
+  const altScreen = createInstrumentScreen();
 
-  // Transparent Green HUD Combiner Glass projection CanvasTexture
+  // Transparent Green HUD Combiner Glass projection CanvasTexture (256x192 logical 512x384)
   const hudCanvas = document.createElement('canvas');
-  hudCanvas.width = 512;
-  hudCanvas.height = 384;
+  hudCanvas.width = MFD_TEX_W;
+  hudCanvas.height = MFD_TEX_H;
   const hudCtx = hudCanvas.getContext('2d');
+  if (hudCtx) {
+    hudCtx.scale(MFD_TEX_W / MFD_LOGICAL_W, MFD_TEX_H / MFD_LOGICAL_H);
+  }
   const hudTex = trackTex(new THREE.CanvasTexture(hudCanvas));
   hudTex.colorSpace = THREE.SRGBColorSpace;
   hudTex.generateMipmaps = false;
@@ -754,8 +851,8 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   const drawSpeedConsole = (speed: number, isBoosting: boolean) => {
     const ctx = speedScreen.ctx;
     if (!ctx) return;
-    const w = speedScreen.canvas.width;
-    const h = speedScreen.canvas.height;
+    const w = MFD_LOGICAL_W;
+    const h = MFD_LOGICAL_H;
     const accent = isBoosting ? '#fbbf24' : '#38bdf8';
 
     ctx.fillStyle = '#040a12';
@@ -812,8 +909,8 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   const drawAltConsole = (altitude: number, inSpace: boolean) => {
     const ctx = altScreen.ctx;
     if (!ctx) return;
-    const w = altScreen.canvas.width;
-    const h = altScreen.canvas.height;
+    const w = MFD_LOGICAL_W;
+    const h = MFD_LOGICAL_H;
     const accent = inSpace ? '#a78bfa' : '#34d399';
 
     ctx.fillStyle = '#040a12';
@@ -877,8 +974,8 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   ) => {
     const ctx = hudCtx;
     if (!ctx) return;
-    const w = hudCanvas.width;
-    const h = hudCanvas.height;
+    const w = MFD_LOGICAL_W;
+    const h = MFD_LOGICAL_H;
     const cx = w * 0.5;
     const cy = h * 0.52;
 
@@ -950,17 +1047,26 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   drawHudCombiner(0, 0, 0, 0, 0);
 
   const canopyMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x20406a,
-      emissive: 0x071327,
-      emissiveIntensity: 0.3,
-      metalness: 0.16,
-      roughness: 0.08,
-      envMapIntensity: 1.55,
-      transparent: true,
-      opacity: 0.38,
-      depthWrite: false,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0x2c568a,
+          emissive: 0x0a1c36,
+          emissiveIntensity: 0.4,
+          transparent: true,
+          opacity: 0.38,
+          depthWrite: false,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x20406a,
+          emissive: 0x071327,
+          emissiveIntensity: 0.3,
+          metalness: 0.16,
+          roughness: 0.08,
+          envMapIntensity: 1.55,
+          transparent: true,
+          opacity: 0.38,
+          depthWrite: false,
+        }),
   );
 
   const nozzleInnerMat = trackMat(
@@ -1078,7 +1184,6 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
           col = mix(col, whiteHot, smoothstep(0.68, 0.98, head));
 
           float alpha = mask * rimBoost * uIntensity * 0.92;
-          if (alpha < 0.01) discard;
           gl_FragColor = vec4(col * (1.25 + uIntensity * 0.55), clamp(alpha, 0.0, 0.95));
         }
       `,
@@ -1103,7 +1208,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
 
   const shipPaintedParts: ColoredGeoPart[] = [
     {
-      geo: buildLoftedFuselageGeometry(0, 1, 36, 32, 0, true),
+      geo: buildLoftedFuselageGeometry(0, 1, segHullRings, segHull, 0, true),
       color: COLOR_WHITE,
       atlasRegion: 'hull',
     },
@@ -1114,7 +1219,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   // 2. Cockpit-visible static geometry buckets (flush surface-inlaid gold trim matching Solaris design)
   const hullGoldGeos: THREE.BufferGeometry[] = [
     // Flush gold nose cone cap
-    buildLoftedFuselageGeometry(0, 0.062, 6, 18, 0.008, false),
+    buildLoftedFuselageGeometry(0, 0.062, segNoseRings, segNose, 0.008, false),
     // Nose M-arch seam framing the front of the crimson stripes (100% flush on hull surface)
     buildHullSurfaceTube(
       [
@@ -1130,7 +1235,8 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
       ],
       0.016,
       0.002,
-      28,
+      segTube(28),
+      segTubeRad,
     ),
     // Foredeck chevron collar behind the crimson stripes, ahead of sensor ports (100% flush on hull)
     buildHullSurfaceTube(
@@ -1145,13 +1251,14 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
       ],
       0.017,
       0.002,
-      26,
+      segTube(26),
+      segTubeRad,
     ),
     // Flush canopy coaming ring sampled directly along cockpit opening rim
-    buildCockpitCoamingCurve(),
+    buildCockpitCoamingCurve(segTube(36), Math.max(5, segTubeRad)),
     // Forward & aft canopy arch ribs hugging exact canopy ellipsoid surface
-    buildCanopyEllipsoidRib(-0.62, 0.013, 0.002),
-    buildCanopyEllipsoidRib(0.58, 0.015, 0.002),
+    buildCanopyEllipsoidRib(-0.62, 0.013, 0.002, segTube(18), segTubeRad),
+    buildCanopyEllipsoidRib(0.58, 0.015, 0.002, segTube(18), segTubeRad),
   ];
 
   // Flush nose deck sensor ports placed directly on hull surface
@@ -1300,10 +1407,10 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   group.add(seatedUpperGroup);
 
   const makePilotLegParts = (): ColoredGeoPart[] => [
-    { geo: makeCyl(0.078, 0.066, 0.36, 8, -0.115, 0.045, -0.34, Math.PI * 0.42, 0.08, 0), color: COLOR_PILOT_WHITE },
-    { geo: makeCyl(0.078, 0.066, 0.36, 8, 0.115, 0.045, -0.34, Math.PI * 0.42, -0.08, 0), color: COLOR_PILOT_WHITE },
-    { geo: makeCyl(0.064, 0.058, 0.28, 8, -0.13, -0.025, -0.60, -0.28, 0, 0), color: COLOR_PILOT_WHITE },
-    { geo: makeCyl(0.064, 0.058, 0.28, 8, 0.13, -0.025, -0.60, -0.28, 0, 0), color: COLOR_PILOT_WHITE },
+    { geo: makeCyl(0.078, 0.066, 0.36, segPilot, -0.115, 0.045, -0.34, Math.PI * 0.42, 0.08, 0), color: COLOR_PILOT_WHITE },
+    { geo: makeCyl(0.078, 0.066, 0.36, segPilot, 0.115, 0.045, -0.34, Math.PI * 0.42, -0.08, 0), color: COLOR_PILOT_WHITE },
+    { geo: makeCyl(0.064, 0.058, 0.28, segPilot, -0.13, -0.025, -0.60, -0.28, 0, 0), color: COLOR_PILOT_WHITE },
+    { geo: makeCyl(0.064, 0.058, 0.28, segPilot, 0.13, -0.025, -0.60, -0.28, 0, 0), color: COLOR_PILOT_WHITE },
     { geo: makeBox(0.095, 0.085, 0.11, -0.125, 0.09, -0.52, -0.28), color: COLOR_PILOT_GRAY },
     { geo: makeBox(0.095, 0.085, 0.11, 0.125, 0.09, -0.52, -0.28), color: COLOR_PILOT_GRAY },
   ];
@@ -1317,13 +1424,13 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
       { geo: makeBox(0.31, 0.12, 0.20, 0, 0.015, -0.15, -0.18), color: COLOR_PILOT_WHITE },
       { geo: makeBox(0.35, 0.42, 0.22, 0, 0.26, -0.08, -0.18), color: COLOR_PILOT_WHITE },
       { geo: makeBox(0.30, 0.22, 0.06, 0, 0.31, -0.19, -0.18), color: COLOR_PILOT_WHITE },
-      { geo: makeCyl(0.052, 0.046, 0.24, 8, -0.22, 0.32, -0.16, 0.62, 0, -0.12), color: COLOR_PILOT_WHITE },
-      { geo: makeCyl(0.046, 0.040, 0.24, 8, -0.25, 0.20, -0.36, 1.38, -0.12, 0), color: COLOR_PILOT_WHITE },
-      { geo: makeCyl(0.052, 0.046, 0.24, 8, 0.22, 0.32, -0.16, 0.65, 0, 0.16), color: COLOR_PILOT_WHITE },
-      { geo: makeCyl(0.046, 0.040, 0.24, 8, 0.11, 0.21, -0.39, 1.42, 0.48, 0), color: COLOR_PILOT_WHITE },
-      { geo: makeSeatedHelmetWhiteGeo(), color: COLOR_PILOT_WHITE },
+      { geo: makeCyl(0.052, 0.046, 0.24, segPilot, -0.22, 0.32, -0.16, 0.62, 0, -0.12), color: COLOR_PILOT_WHITE },
+      { geo: makeCyl(0.046, 0.040, 0.24, segPilot, -0.25, 0.20, -0.36, 1.38, -0.12, 0), color: COLOR_PILOT_WHITE },
+      { geo: makeCyl(0.052, 0.046, 0.24, segPilot, 0.22, 0.32, -0.16, 0.65, 0, 0.16), color: COLOR_PILOT_WHITE },
+      { geo: makeCyl(0.046, 0.040, 0.24, segPilot, 0.11, 0.21, -0.39, 1.42, 0.48, 0), color: COLOR_PILOT_WHITE },
+      { geo: makeSeatedHelmetWhiteGeo(segHelmet), color: COLOR_PILOT_WHITE },
       { geo: makeBox(0.14, 0.11, 0.025, 0, 0.32, -0.22, -0.18), color: COLOR_PILOT_GRAY },
-      { geo: makeCyl(0.128, 0.14, 0.05, 12, 0, 0.49, -0.04, -0.18), color: COLOR_PILOT_GRAY },
+      { geo: makeCyl(0.128, 0.14, 0.05, segHelmet, 0, 0.49, -0.04, -0.18), color: COLOR_PILOT_GRAY },
       { geo: makeBox(0.20, 0.024, 0.055, 0, 0.70, -0.13), color: COLOR_PILOT_GRAY },
       { geo: makeBox(0.34, 0.07, 0.22, 0, 0.055, -0.14, -0.18), color: COLOR_PILOT_BLACK },
       { geo: makeBox(0.07, 0.085, 0.075, -0.27, 0.195, -0.50), color: COLOR_PILOT_BLACK },
@@ -1336,8 +1443,8 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   const seatVisorGeo = trackGeo(
     new THREE.SphereGeometry(
       0.138,
-      14,
-      10,
+      segHelmet,
+      isMobileOrSoftware ? 7 : 10,
       Math.PI * 1.14,
       Math.PI * 0.72,
       Math.PI * 0.24,
@@ -1352,7 +1459,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
 
   // Sculpted Bubble Canopy Dome seated onto cockpit opening (apex y = +0.92 -> ample clearance above seated helmet crown ~+0.79!)
   const canopyGeo = trackGeo(
-    new THREE.SphereGeometry(1.0, 22, 14, 0, Math.PI * 2, 0, Math.PI * 0.54),
+    new THREE.SphereGeometry(1.0, segCanopyW, segCanopyH, 0, Math.PI * 2, 0, Math.PI * 0.54),
   );
   canopyGeo.scale(0.495, 0.52, 0.90);
   const canopy = new THREE.Mesh(canopyGeo, canopyMat);
@@ -1399,7 +1506,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   const extCrimsonGeos: THREE.BufferGeometry[] = [];
   const extNozzleInnerParts: THREE.BufferGeometry[] = [];
 
-  // Aft Dorsal Spine Cowl + Stripes + Flush Hull Collars
+  // Aft Dorsal Spine Cowl + Swept Vertical Stabilizer Fin + Ventral Sensor Pod + Stripes + Flush Hull Collars
   const spineGeo = makeExtrudedSideShape(
     [
       [-0.48, -1.04],
@@ -1415,15 +1522,58 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     0.20,
     0.05,
     0.05,
+    bevelSegs,
   );
   spineGeo.translate(0, 0.50, 1.66);
   extIvoryGeos.push(spineGeo);
+
+  // Swept dorsal vertical stabilizer fin for sharper hero silhouette (zero extra draw calls)
+  const dorsalFinGeo = makeVerticalFinGeo(
+    [
+      [1.38, 0.50],
+      [2.16, 1.18],
+      [2.64, 1.18],
+      [2.82, 0.52],
+    ],
+    0.088,
+    0.012,
+    isMobileOrSoftware ? 0 : 1,
+  );
+  extIvoryGeos.push(dorsalFinGeo);
+  extCrimsonGeos.push(
+    makeBox(0.098, 0.095, 0.48, 0, 1.11, 2.38),
+  );
+  extGoldGeos.push(
+    makeBox(0.042, 0.98, 0.052, 0, 0.84, 1.77, 0.85),
+  );
+
+  // Aft dorsal radiator louver slats flanking the stabilizer fin
+  for (const side of [-1, 1] as const) {
+    extDarkGeos.push(
+      makeBox(0.14, 0.035, 0.42, side * 0.28, 0.555, 1.62),
+      makeBox(0.14, 0.035, 0.42, side * 0.28, 0.555, 2.16),
+      // Nose lateral RCS thruster blisters
+      makeBox(0.09, 0.09, 0.28, side * 0.58, -0.05, -1.62),
+    );
+    extGoldGeos.push(
+      makeBox(0.098, 0.028, 0.14, side * 0.59, -0.05, -1.62),
+    );
+  }
+
+  // Ventral chin sensor pod under forward hull (well clear of landing gear)
+  extDarkGeos.push(
+    makeBox(0.28, 0.095, 0.58, 0, -0.35, -1.92),
+    makeCyl(0.048, 0.062, 0.12, segGearCyl, 0, -0.36, -2.23, Math.PI / 2),
+  );
+  extGoldGeos.push(
+    makeCyl(0.052, 0.052, 0.026, segGearCyl, 0, -0.36, -2.26, Math.PI / 2),
+  );
 
   const noseMeasureGeo = buildLoftedFuselageGeometry(0, 0.16, 8, 16, 0, false);
   const hullMeasureGeo = buildLoftedFuselageGeometry(0.16, 1, 18, 20, 0, true);
   colliders.push(measureGroupBox('nose', [noseMeasureGeo]));
   colliders.push(
-    measureGroupBox('fuselage', [hullMeasureGeo, spineGeo], [canopy]),
+    measureGroupBox('fuselage', [hullMeasureGeo, spineGeo, dorsalFinGeo], [canopy]),
   );
   noseMeasureGeo.dispose();
   hullMeasureGeo.dispose();
@@ -1446,9 +1596,9 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
         new THREE.Vector3(0.53, 0.39, 0.62),
         hullSurfacePointAt(0.66, Math.PI * 0.49, 0.002),
       ]),
-      18,
+      segTube(18),
       0.016,
-      7,
+      segTubeRad,
       false,
     ),
     buildHullSurfaceTube(
@@ -1461,11 +1611,12 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
       ],
       0.018,
       0.003,
-      18,
+      segTube(18),
+      segTubeRad,
     ),
   );
 
-  // Symmetric Pods, Intakes, Wings, Beltline Rails & Under-Wing Laser Cannons (1.6x)
+  // Symmetric Pods, Intakes, Wings, Canted Winglets, Beltline Rails & Under-Wing Laser Cannons
   const podPoints: Array<[number, number]> = [
     [-0.38, -1.18],
     [0.29, -0.92],
@@ -1483,23 +1634,26 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
 
   for (const side of [-1, 1] as const) {
     const beltSamples: Array<[number, number]> = [];
-    for (let k = 0; k <= 12; k++) {
+    const beltCount = isMobileOrSoftware ? 7 : 12;
+    for (let k = 0; k <= beltCount; k++) {
       beltSamples.push([
-        THREE.MathUtils.lerp(0.215, 0.955, k / 12),
+        THREE.MathUtils.lerp(0.215, 0.955, k / beltCount),
         side * Math.PI * 0.49,
       ]);
     }
-    extGoldGeos.push(buildHullSurfaceTube(beltSamples, 0.016, 0.003, 24));
+    extGoldGeos.push(
+      buildHullSurfaceTube(beltSamples, 0.016, 0.003, segTube(24), segTubeRad),
+    );
 
     const pylonGeo = makeBox(0.58, 0.25, 1.15, side * 0.99, 0.03, 1.25);
-    const podG = makeExtrudedSideShape(podPoints, side, 0.38, 0.075, 0.07);
+    const podG = makeExtrudedSideShape(podPoints, side, 0.38, 0.075, 0.07, bevelSegs);
     podG.translate(side * 1.44, 0.22, 1.28);
     extIvoryGeos.push(pylonGeo, podG);
 
     const intakeGold1 = makeBox(0.73, 0.48, 0.22, side * 1.44, 0.03, 0.22, 0, side * -0.32);
     const intakeGold2 = makeBox(0.67, 0.095, 0.12, side * 1.44, 0.22, 2.46);
     const intakeDark = makeBox(0.57, 0.32, 0.25, side * 1.44, 0.03, 0.19, 0, side * -0.32);
-    const intakeMetal = makeCyl(0.13, 0.145, 0.16, 10, side * 1.44, 0.03, 0.14, Math.PI / 2, side * -0.32);
+    const intakeMetal = makeCyl(0.13, 0.145, 0.16, segPodNozzle, side * 1.44, 0.03, 0.14, Math.PI / 2, side * -0.32);
     extGoldGeos.push(intakeGold1, intakeGold2);
     extDarkGeos.push(intakeDark);
     extMetalGeos.push(intakeMetal);
@@ -1513,12 +1667,12 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
         new THREE.Vector2(0.26, 0.54),
         new THREE.Vector2(0.22, 0.32),
       ],
-      12,
+      segPodNozzle,
     );
     podNozzleGeo.rotateX(Math.PI / 2);
     podNozzleGeo.scale(0.62, 0.62, 0.72);
     podNozzleGeo.translate(side * 1.44, 0.03, 2.46);
-    const podNozzleGlow = makeCyl(0.135, 0.135, 0.075, 10, side * 1.44, 0.03, 2.78, Math.PI / 2);
+    const podNozzleGlow = makeCyl(0.135, 0.135, 0.075, segPodNozzle, side * 1.44, 0.03, 2.78, Math.PI / 2);
     extMetalGeos.push(podNozzleGeo);
     extNozzleInnerParts.push(podNozzleGlow);
 
@@ -1535,7 +1689,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
       ]),
     );
 
-    const wingG = makeExtrudedSideShape(wingPoints, side, 0.12, 0.04, 0.04);
+    const wingG = makeExtrudedSideShape(wingPoints, side, 0.12, 0.04, 0.04, bevelSegs);
     wingG.translate(side * 1.79, 0.055, 1.47);
     const wingTrim = new THREE.TubeGeometry(
       new THREE.CatmullRomCurve3([
@@ -1543,29 +1697,49 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
         new THREE.Vector3(side * 3.58, -0.005, 1.69),
         new THREE.Vector3(side * 3.52, -0.005, 2.30),
       ]),
-      12,
+      segTube(12),
       0.022,
-      7,
+      segTubeRad,
       false,
     );
-    extIvoryGeos.push(wingG);
-    extGoldGeos.push(wingTrim);
+    // Canted outer wingtip winglets with crimson tip stripe & gold leading trim
+    const winglet = makeVerticalFinGeo(
+      [
+        [1.68, 0.0],
+        [2.02, 0.56],
+        [2.32, 0.54],
+        [2.31, 0.0],
+      ],
+      0.068,
+      0.01,
+      0,
+    );
+    winglet.rotateZ(side * -0.24);
+    winglet.translate(side * 3.50, 0.0, 0);
+    const wingletTip = makeBox(0.082, 0.085, 0.34, side * 3.62, 0.50, 2.15, 0, 0, side * -0.24);
+    const wingletLead = makeBox(0.042, 0.62, 0.046, side * 3.57, 0.28, 1.85, 0.54, 0, side * -0.24);
+
+    extIvoryGeos.push(wingG, winglet);
+    extGoldGeos.push(wingTrim, wingletLead);
+    extCrimsonGeos.push(wingletTip);
 
     colliders.push(
       measureGroupBox(side < 0 ? 'wing-left' : 'wing-right', [
         wingG,
         wingTrim,
+        winglet,
+        wingletTip,
       ]),
     );
 
     const wx = side * 2.65;
     const cPylon = makeBox(0.12, 0.10, 0.70, wx, -0.08, 1.52);
     const cPod = makeBox(0.21, 0.15, 0.90, wx, -0.15, 1.45);
-    const cFairing = makeCyl(0.076, 0.102, 0.22, 8, wx, -0.15, 0.90, Math.PI / 2);
-    const cCollar = makeCyl(0.072, 0.072, 0.10, 8, wx, -0.15, 0.74, Math.PI / 2);
+    const cFairing = makeCyl(0.076, 0.102, 0.22, segGearCyl, wx, -0.15, 0.90, Math.PI / 2);
+    const cCollar = makeCyl(0.072, 0.072, 0.10, segGearCyl, wx, -0.15, 0.74, Math.PI / 2);
     const cStripe = makeBox(0.22, 0.042, 0.38, wx, -0.15, 1.52);
-    const cBarrel = makeCyl(0.034, 0.044, 0.64, 8, wx, -0.15, 0.54, Math.PI / 2);
-    const cEmitter = makeCyl(0.026, 0.026, 0.04, 8, wx, -0.15, 0.21, Math.PI / 2);
+    const cBarrel = makeCyl(0.034, 0.044, 0.64, segGearCyl, wx, -0.15, 0.54, Math.PI / 2);
+    const cEmitter = makeCyl(0.026, 0.026, 0.04, segGearCyl, wx, -0.15, 0.21, Math.PI / 2);
     extIvoryGeos.push(cPylon);
     extDarkGeos.push(cPod, cFairing);
     extGoldGeos.push(cCollar);
@@ -1586,7 +1760,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     );
   }
 
-  // Main Engine Nozzle (LatheGeometry scaled 1.6x)
+  // Main Engine Nozzle (LatheGeometry) + 4 vectoring shroud vanes
   const mainNozzleProfile = [
     new THREE.Vector2(0.08, -0.40),
     new THREE.Vector2(0.38, -0.32),
@@ -1595,12 +1769,19 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     new THREE.Vector2(0.26, 0.54),
     new THREE.Vector2(0.22, 0.32),
   ];
-  const mainNozzleGeo = new THREE.LatheGeometry(mainNozzleProfile, 14);
+  const mainNozzleGeo = new THREE.LatheGeometry(mainNozzleProfile, segNozzle);
   mainNozzleGeo.rotateX(Math.PI / 2);
   mainNozzleGeo.translate(0, 0.06, 2.98);
-  const mainNozzleGlow = makeCyl(0.22, 0.22, 0.09, 12, 0, 0.06, 3.44, Math.PI / 2);
+  const mainNozzleGlow = makeCyl(0.22, 0.22, 0.09, segNozzle, 0, 0.06, 3.44, Math.PI / 2);
   extMetalGeos.push(mainNozzleGeo);
   extNozzleInnerParts.push(mainNozzleGlow);
+
+  extDarkGeos.push(
+    makeBox(0.075, 0.28, 0.36, -0.42, 0.06, 3.16, 0, 0.16),
+    makeBox(0.075, 0.28, 0.36, 0.42, 0.06, 3.16, 0, -0.16),
+    makeBox(0.28, 0.065, 0.36, 0, 0.46, 3.16, -0.14),
+    makeBox(0.28, 0.065, 0.36, 0, -0.34, 3.16, 0.14),
+  );
 
   colliders.push(
     measureGroupBox('tail', [mainNozzleGeo, mainNozzleGlow]),
@@ -1651,11 +1832,11 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   );
 
   // 7. Instanced Multi-Layer Thruster Exhaust Plumes + Mach Shock Ring (2 instanced draws + 1 ring)
-  const coreFlameGeo = trackGeo(new THREE.ConeGeometry(0.10, 1.25, 10, 1, true));
+  const coreFlameGeo = trackGeo(new THREE.ConeGeometry(0.10, 1.25, segFlameCore, 1, true));
   coreFlameGeo.rotateX(Math.PI / 2);
   coreFlameGeo.translate(0, 0, 0.62);
 
-  const outerFlameGeo = trackGeo(new THREE.ConeGeometry(0.20, 2.15, 12, 1, true));
+  const outerFlameGeo = trackGeo(new THREE.ConeGeometry(0.20, 2.15, segFlameOuter, 1, true));
   outerFlameGeo.rotateX(Math.PI / 2);
   outerFlameGeo.translate(0, 0, 1.08);
 
@@ -1719,7 +1900,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     new THREE.Vector2(3.76, -0.88),
     new THREE.Vector2(4.40, -2.16),
   ];
-  const shieldGeo = trackGeo(new THREE.LatheGeometry(shieldProfile, 20));
+  const shieldGeo = trackGeo(new THREE.LatheGeometry(shieldProfile, segShield));
   shieldGeo.rotateX(-Math.PI / 2);
   shieldGeo.scale(1.06, 0.45, 1.0);
   const reentryShield = new THREE.Mesh(shieldGeo, reentryMaterial);
@@ -1736,14 +1917,14 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
 
   const legGeo = trackGeo(
     mergeColoredGeometries([
-      { geo: makeCyl(0.042, 0.036, strutLen, 8, 0, -strutLen * 0.5, 0), color: COLOR_DARK_TRIM },
+      { geo: makeCyl(0.042, 0.036, strutLen, segGearCyl, 0, -strutLen * 0.5, 0), color: COLOR_DARK_TRIM },
       {
-        geo: makeCyl(0.115, 0.145, footHeight, 10, 0, -(gearReach - footHeight * 0.5), 0),
+        geo: makeCyl(0.115, 0.145, footHeight, segGearFoot, 0, -(gearReach - footHeight * 0.5), 0),
         color: COLOR_DARK_TRIM,
       },
-      { geo: makeCyl(0.05, 0.05, 0.055, 8, 0, -strutLen * 0.92, 0), color: COLOR_ENGINE_METAL },
+      { geo: makeCyl(0.05, 0.05, 0.055, segGearCyl, 0, -strutLen * 0.92, 0), color: COLOR_ENGINE_METAL },
       {
-        geo: makeCyl(0.025, 0.028, pistonLen, 8, 0, -(gearReach - footHeight - pistonLen * 0.5), 0),
+        geo: makeCyl(0.025, 0.028, pistonLen, segGearCyl, 0, -(gearReach - footHeight - pistonLen * 0.5), 0),
         color: COLOR_ENGINE_METAL,
       },
     ]),
@@ -1821,6 +2002,12 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   let lastAltText = '';
   let lastAltBucket = -1;
   let lastSpaceState = false;
+  let lastHudSpeed = -1;
+  let lastHudAlt = -1;
+  let lastHudHeading = -1;
+  let lastHudPitch = 999;
+  let lastHudRoll = 999;
+  let lastEffectsBoostState: boolean | null = null;
 
   const syncPilotVisibility = () => {
     seatedLegsGroup.visible = pilotSeated && cockpitActive;
@@ -1898,28 +2085,27 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     hudUpdateAccum += dt;
     if (hudUpdateAccum >= 0.08) {
       hudUpdateAccum = 0;
-      drawHudCombiner(speed, altitude, headingDeg, pitchRad, rollRad);
+      const hudSpeed = Math.round(speed);
+      const hudAlt = Math.round(altitude);
+      const hudHeading = Math.round(headingDeg);
+      if (
+        hudSpeed !== lastHudSpeed ||
+        hudAlt !== lastHudAlt ||
+        hudHeading !== lastHudHeading ||
+        Math.abs(pitchRad - lastHudPitch) >= 0.008 ||
+        Math.abs(rollRad - lastHudRoll) >= 0.008
+      ) {
+        lastHudSpeed = hudSpeed;
+        lastHudAlt = hudAlt;
+        lastHudHeading = hudHeading;
+        lastHudPitch = pitchRad;
+        lastHudRoll = rollRad;
+        drawHudCombiner(speed, altitude, headingDeg, pitchRad, rollRad);
+      }
     }
   };
 
-  if (import.meta.env.DEV && !loggedShipMeshStats) {
-    loggedShipMeshStats = true;
-    const rawPartsBefore =
-      shipPaintedParts.length +
-      shipBrightMetalParts.length +
-      shipDarkTrimParts.length +
-      extNozzleInnerParts.length +
-      cockpitAccentParts.length +
-      5 /*stick*/ +
-      22 /*pilot*/ +
-      12 /*gearLegs*/ +
-      14; /*individual meshes*/
-    let meshesAfter = 0;
-    group.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) meshesAfter++;
-    });
-    console.log(`[Models] createShipModel: ${rawPartsBefore} -> ${meshesAfter} meshes`);
-  }
+
 
   return {
     group,
@@ -1940,18 +2126,21 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     ) => {
       outerPlumeUniforms.uTime.value = elapsed;
       outerPlumeUniforms.uPower.value = thrustPower;
-      if (isBoosting) {
-        outerPlumeUniforms.uColorCore.value.setHex(0xfbbf24);
-        outerPlumeUniforms.uColorEdge.value.setHex(0xf97316);
-        nozzleInnerMat.color.setHex(0xfbbf24);
-        flameMaterial.color.setHex(0xfef3c7);
-        machRingMaterial.color.setHex(0xfb923c);
-      } else {
-        outerPlumeUniforms.uColorCore.value.setHex(0x38bdf8);
-        outerPlumeUniforms.uColorEdge.value.setHex(0x8b5cf6);
-        nozzleInnerMat.color.setHex(0x38bdf8);
-        flameMaterial.color.setHex(0xe0f2fe);
-        machRingMaterial.color.setHex(0x7dd3fc);
+      if (lastEffectsBoostState !== isBoosting) {
+        lastEffectsBoostState = isBoosting;
+        if (isBoosting) {
+          outerPlumeUniforms.uColorCore.value.setHex(0xfbbf24);
+          outerPlumeUniforms.uColorEdge.value.setHex(0xf97316);
+          nozzleInnerMat.color.setHex(0xfbbf24);
+          flameMaterial.color.setHex(0xfef3c7);
+          machRingMaterial.color.setHex(0xfb923c);
+        } else {
+          outerPlumeUniforms.uColorCore.value.setHex(0x38bdf8);
+          outerPlumeUniforms.uColorEdge.value.setHex(0x8b5cf6);
+          nozzleInnerMat.color.setHex(0x38bdf8);
+          flameMaterial.color.setHex(0xe0f2fe);
+          machRingMaterial.color.setHex(0x7dd3fc);
+        }
       }
 
       const showFlames = leftFlame.visible;
@@ -1999,11 +2188,12 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   };
 }
 
-function makeSeatedHelmetWhiteGeo(): THREE.BufferGeometry {
+function makeSeatedHelmetWhiteGeo(segs = 14): THREE.BufferGeometry {
+  const hSegs = Math.max(7, Math.round(segs * 0.72));
   const backGeo = new THREE.SphereGeometry(
     0.145,
-    14,
-    10,
+    segs,
+    hSegs,
     -Math.PI * 0.15,
     Math.PI * 1.3,
     0.12,
@@ -2014,8 +2204,8 @@ function makeSeatedHelmetWhiteGeo(): THREE.BufferGeometry {
 
   const crownGeo = new THREE.SphereGeometry(
     0.148,
-    14,
-    10,
+    segs,
+    hSegs,
     0,
     Math.PI * 2,
     0,
@@ -2033,7 +2223,9 @@ function makeSeatedHelmetWhiteGeo(): THREE.BufferGeometry {
   ]);
 }
 
-export function createBeaconModel(): BeaconModelHandle {
+export function createBeaconModel(
+  isMobileOrSoftware = false,
+): BeaconModelHandle {
   const group = new THREE.Group();
   const geometries: THREE.BufferGeometry[] = [];
   const materials: THREE.Material[] = [];
@@ -2048,33 +2240,51 @@ export function createBeaconModel(): BeaconModelHandle {
   };
 
   const ringMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xfacc15,
-      metalness: 0.85,
-      roughness: 0.2,
-      emissive: 0xca8a04,
-      emissiveIntensity: 0.45,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0xfacc15,
+          emissive: 0xca8a04,
+          emissiveIntensity: 0.55,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xfacc15,
+          metalness: 0.85,
+          roughness: 0.2,
+          emissive: 0xca8a04,
+          emissiveIntensity: 0.45,
+        }),
   );
 
   const innerMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xfef08a,
-      metalness: 0.65,
-      roughness: 0.25,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 0.8,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0xfef08a,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.85,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          metalness: 0.65,
+          roughness: 0.25,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 0.8,
+        }),
   );
 
   const coreMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      metalness: 0.2,
-      roughness: 0.1,
-      emissive: 0xf59e0b,
-      emissiveIntensity: 1.6,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0xffffff,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 1.6,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0xffffff,
+          metalness: 0.2,
+          roughness: 0.1,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 1.6,
+        }),
   );
 
   const beamMat = trackMat(
@@ -2089,11 +2299,15 @@ export function createBeaconModel(): BeaconModelHandle {
   );
 
   const baseMat = trackMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      metalness: 0.8,
-      roughness: 0.5,
-    }),
+    isMobileOrSoftware
+      ? new THREE.MeshLambertMaterial({
+          color: 0x2c3a4f,
+        })
+      : new THREE.MeshStandardMaterial({
+          color: 0x1e293b,
+          metalness: 0.8,
+          roughness: 0.5,
+        }),
   );
 
   const baseGeo = trackGeo(new THREE.CylinderGeometry(2.6, 3.0, 0.45, 14, 1, true));
@@ -2118,14 +2332,7 @@ export function createBeaconModel(): BeaconModelHandle {
   beam.position.y = 14;
   group.add(beam);
 
-  if (import.meta.env.DEV && !loggedBeaconMeshStats) {
-    loggedBeaconMeshStats = true;
-    let meshesAfter = 0;
-    group.traverse((obj) => {
-      if ((obj as THREE.Mesh).isMesh) meshesAfter++;
-    });
-    console.log(`[Models] createBeaconModel: 5 -> ${meshesAfter} meshes`);
-  }
+
 
   return {
     group,

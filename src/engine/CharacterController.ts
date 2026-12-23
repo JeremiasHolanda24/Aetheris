@@ -9,6 +9,7 @@ import {
   sampleDominantGravitySurface,
 } from './GravitySurface';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
+import { BiomeSample, sampleBiome } from './biomes';
 import { ShipColliderBox } from './proceduralModels';
 import { SpaceStationManager } from './SpaceStationManager';
 import { StationCollider } from './StationLayout';
@@ -16,6 +17,20 @@ import { StationCollider } from './StationLayout';
 const CHAR_COLLIDER_RADIUS = 0.35;
 const CHAR_COLLIDER_HEIGHT = 1.66;
 const SHIP_STEP_HEIGHT = 0.4;
+const CHAR_PUFF_COUNT = 24;
+const _puffMat4 = new THREE.Matrix4();
+const _puffQuat = new THREE.Quaternion();
+const _puffPos = new THREE.Vector3();
+const _puffScale = new THREE.Vector3();
+const _puffColPlanet = new THREE.Color(0xcab897);
+const _puffColSnow = new THREE.Color(0xeaf3ff);
+const _puffColSand = new THREE.Color(0xdcc08e);
+const _puffColForest = new THREE.Color(0x887f5a);
+const _puffColStone = new THREE.Color(0x9aa0a6);
+const _puffColMoon = new THREE.Color(0xd1d5db);
+const _puffColStation = new THREE.Color(0x93c5fd);
+const _puffColJet = new THREE.Color(0x38bdf8);
+const _puffBiomeSample: BiomeSample = { biome: 'ocean', T: 0.5, M: 0.5 };
 
 // Pre-allocated scratch helpers (Zero GC)
 const _shipFwd = new THREE.Vector3();
@@ -437,6 +452,7 @@ export class CharacterController {
   public jetpackEnabled = false;
   public dampenersEnabled = true;
   public grounded = true;
+  public jetpackThrust = 0;
   public speed = 0;
   public altitude = 0;
 
@@ -448,6 +464,39 @@ export class CharacterController {
   private hasMoonTrack = false;
   private isVisible = false;
   private forceHidden = false;
+  private airTime = 0;
+  private prevAirTime = 0;
+  private readonly lastTreeQueryPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  private readonly animParams = {
+    moveSpeed: 0,
+    grounded: true,
+    jetpackActive: false,
+    thrustStrength: 0,
+    crouching: false,
+    lookPitchRad: 0,
+    forwardSpeed: 0,
+    strafeSpeed: 0,
+    vertSpeed: 0,
+    landingImpact: 0,
+  };
+
+  // Lightweight zero-alloc opaque footstep dust / jetpack puff pool (1 draw call only when active)
+  private readonly puffGeo: THREE.IcosahedronGeometry;
+  private readonly puffMat: THREE.MeshBasicMaterial;
+  private readonly puffMesh: THREE.InstancedMesh;
+  private readonly puffPx = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffPy = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffPz = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffVx = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffVy = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffVz = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffAge = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffLife = new Float32Array(CHAR_PUFF_COUNT);
+  private readonly puffBaseScale = new Float32Array(CHAR_PUFF_COUNT);
+  private puffCursor = 0;
+  private puffStepAccum = 0;
+  private puffStepSide = 1;
+  private puffJetAccum = 0;
 
   constructor(scene: THREE.Scene, isMobileOrSoftware: boolean) {
     this.scene = scene;
@@ -455,6 +504,26 @@ export class CharacterController {
     this.root.add(this.model.group);
     this.root.visible = false;
     this.scene.add(this.root);
+
+    this.puffGeo = new THREE.IcosahedronGeometry(0.11, 0);
+    this.puffMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+    this.puffMesh = new THREE.InstancedMesh(
+      this.puffGeo,
+      this.puffMat,
+      CHAR_PUFF_COUNT,
+    );
+    this.puffMesh.name = 'CharacterDustPuffs';
+    this.puffMesh.frustumCulled = false;
+    this.puffMesh.castShadow = false;
+    this.puffMesh.receiveShadow = false;
+    this.puffMesh.count = 0;
+    this.puffMesh.visible = false;
+    this.puffMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    // Pre-allocate instanceColor buffer once
+    for (let i = 0; i < CHAR_PUFF_COUNT; i++) {
+      this.puffMesh.setColorAt(i, _puffColPlanet);
+    }
+    this.scene.add(this.puffMesh);
   }
 
   public get visible(): boolean {
@@ -488,8 +557,202 @@ export class CharacterController {
     this.root.visible = visible && !this.forceHidden;
     if (!visible) {
       this.hasMoonTrack = false;
+      this.airTime = 0;
+      this.prevAirTime = 0;
+      this.jetpackThrust = 0;
       this.velocity.set(0, 0, 0);
+      this.clearPuffs();
     }
+  }
+
+  private clearPuffs(): void {
+    this.puffLife.fill(0);
+    this.puffAge.fill(0);
+    this.puffMesh.count = 0;
+    this.puffMesh.visible = false;
+    this.puffStepAccum = 0;
+    this.puffJetAccum = 0;
+  }
+
+  private spawnPuff(
+    x: number,
+    y: number,
+    z: number,
+    vx: number,
+    vy: number,
+    vz: number,
+    life: number,
+    scale: number,
+    color: THREE.Color,
+  ): void {
+    const i = this.puffCursor;
+    this.puffCursor = (i + 1) % CHAR_PUFF_COUNT;
+    this.puffPx[i] = x;
+    this.puffPy[i] = y;
+    this.puffPz[i] = z;
+    this.puffVx[i] = vx;
+    this.puffVy[i] = vy;
+    this.puffVz[i] = vz;
+    this.puffAge[i] = 0;
+    this.puffLife[i] = life;
+    this.puffBaseScale[i] = scale;
+    this.puffMesh.setColorAt(i, color);
+    if (this.puffMesh.instanceColor) {
+      this.puffMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  private updatePuffs(
+    dt: number,
+    wasGrounded: boolean,
+    thrustStrength: number,
+    cameraMode: CharacterCameraMode,
+    planet: PlanetParams,
+  ): void {
+    const showFx = !this.forceHidden && cameraMode === 'third';
+    const px = this.root.position.x;
+    const py = this.root.position.y;
+    const pz = this.root.position.z;
+    const ux = this.upDir.x;
+    const uy = this.upDir.y;
+    const uz = this.upDir.z;
+
+    if (showFx) {
+      let surfaceCol = _puffColPlanet;
+      if (this.activeBody === 'moon') {
+        surfaceCol = _puffColMoon;
+      } else if (this.activeBody === 'station') {
+        surfaceCol = _puffColStation;
+      } else {
+        const r = Math.hypot(px, py, pz);
+        if (r > 0.001) {
+          const rawNorm = (r - planet.planetRadius) / Math.max(planet.maxHeight, 0.001);
+          sampleBiome(px / r, py / r, pz / r, rawNorm, planet.seaLevel, _puffBiomeSample);
+          const b = _puffBiomeSample.biome;
+          if (b === 'ice') {
+            surfaceCol = _puffColSnow;
+          } else if (b === 'desert' || b === 'beach') {
+            surfaceCol = _puffColSand;
+          } else if (b === 'forest' || b === 'grassland' || b === 'taiga') {
+            surfaceCol = _puffColForest;
+          } else if (b === 'mountain' || b === 'tundra') {
+            surfaceCol = _puffColStone;
+          }
+        }
+      }
+
+      if (!wasGrounded && this.grounded && this.prevAirTime >= 0.22) {
+        // Landing burst around boots (ignore micro terrain hops)
+        for (let k = 0; k < 5; k++) {
+          const ang = (k / 5) * Math.PI * 2 + this.puffCursor * 0.7;
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          const dx = this.rightDir.x * ca + this.forwardDir.x * sa;
+          const dy = this.rightDir.y * ca + this.forwardDir.y * sa;
+          const dz = this.rightDir.z * ca + this.forwardDir.z * sa;
+          this.spawnPuff(
+            px + dx * 0.22 + ux * 0.08,
+            py + dy * 0.22 + uy * 0.08,
+            pz + dz * 0.22 + uz * 0.08,
+            dx * 1.4 + ux * 0.65,
+            dy * 1.4 + uy * 0.65,
+            dz * 1.4 + uz * 0.65,
+            0.42,
+            0.85,
+            surfaceCol,
+          );
+        }
+      } else if (this.grounded && this.speed > 1.8) {
+        const sprinting = this.speed > 6.5;
+        const interval = sprinting ? 0.14 : 0.26;
+        this.puffStepAccum += dt;
+        if (this.puffStepAccum >= interval) {
+          this.puffStepAccum = 0;
+          this.puffStepSide = -this.puffStepSide;
+          const side = this.puffStepSide * 0.16;
+          this.spawnPuff(
+            px + this.rightDir.x * side - this.forwardDir.x * 0.14 + ux * 0.06,
+            py + this.rightDir.y * side - this.forwardDir.y * 0.14 + uy * 0.06,
+            pz + this.rightDir.z * side - this.forwardDir.z * 0.14 + uz * 0.06,
+            -this.forwardDir.x * 0.45 + ux * 0.55 + this.rightDir.x * (side * 0.8),
+            -this.forwardDir.y * 0.45 + uy * 0.55 + this.rightDir.y * (side * 0.8),
+            -this.forwardDir.z * 0.45 + uz * 0.55 + this.rightDir.z * (side * 0.8),
+            sprinting ? 0.40 : 0.34,
+            sprinting ? 0.82 : 0.56,
+            surfaceCol,
+          );
+        }
+      } else {
+        this.puffStepAccum = 0;
+      }
+
+      if (this.jetpackEnabled && thrustStrength > 0.1) {
+        this.puffJetAccum += dt;
+        if (this.puffJetAccum >= 0.085) {
+          this.puffJetAccum = 0;
+          this.puffStepSide = -this.puffStepSide;
+          const side = this.puffStepSide * 0.12;
+          this.spawnPuff(
+            px + this.rightDir.x * side - this.forwardDir.x * 0.28 + ux * 0.96,
+            py + this.rightDir.y * side - this.forwardDir.y * 0.28 + uy * 0.96,
+            pz + this.rightDir.z * side - this.forwardDir.z * 0.28 + uz * 0.96,
+            -this.forwardDir.x * 0.5 - ux * 1.4,
+            -this.forwardDir.y * 0.5 - uy * 1.4,
+            -this.forwardDir.z * 0.5 - uz * 1.4,
+            0.28,
+            0.68 * thrustStrength,
+            _puffColJet,
+          );
+        }
+      } else {
+        this.puffJetAccum = 0;
+      }
+    }
+
+    let activeCount = 0;
+    const damp = Math.exp(-3.2 * dt);
+    for (let i = 0; i < CHAR_PUFF_COUNT; i++) {
+      const life = this.puffLife[i];
+      if (life > 0) {
+        const age = this.puffAge[i] + dt;
+        if (age >= life) {
+          this.puffLife[i] = 0;
+          _puffScale.set(0, 0, 0);
+          _puffPos.set(px, py, pz);
+        } else {
+          this.puffAge[i] = age;
+          this.puffVx[i] *= damp;
+          this.puffVy[i] *= damp;
+          this.puffVz[i] *= damp;
+          this.puffPx[i] += this.puffVx[i] * dt;
+          this.puffPy[i] += this.puffVy[i] * dt;
+          this.puffPz[i] += this.puffVz[i] * dt;
+
+          const t = age / life;
+          const s = this.puffBaseScale[i] * (0.45 + 0.75 * t) * (1 - t);
+          _puffPos.set(this.puffPx[i], this.puffPy[i], this.puffPz[i]);
+          _puffScale.set(s, s, s);
+          activeCount++;
+        }
+      } else {
+        _puffScale.set(0, 0, 0);
+        _puffPos.set(px, py, pz);
+      }
+      _puffMat4.compose(_puffPos, _puffQuat, _puffScale);
+      this.puffMesh.setMatrixAt(i, _puffMat4);
+    }
+
+    if (activeCount === 0) {
+      if (this.puffMesh.visible) {
+        this.puffMesh.count = 0;
+        this.puffMesh.visible = false;
+      }
+      return;
+    }
+
+    this.puffMesh.count = CHAR_PUFF_COUNT;
+    this.puffMesh.visible = true;
+    this.puffMesh.instanceMatrix.needsUpdate = true;
   }
 
   public toggleJetpack(): boolean {
@@ -498,6 +761,7 @@ export class CharacterController {
       // Gentle liftoff kick like Space Engineers
       this.velocity.addScaledVector(this.upDir, 1.8);
       this.grounded = false;
+      this.airTime = 1.0;
     }
     return this.jetpackEnabled;
   }
@@ -518,6 +782,8 @@ export class CharacterController {
     this.jetpackEnabled = false;
     this.dampenersEnabled = true;
     this.grounded = true;
+    this.airTime = 0;
+    this.prevAirTime = 0;
     this.lookPitchRad = -0.06;
 
     _shipFwd.set(0, 0, -1).applyQuaternion(shipQuat);
@@ -638,6 +904,8 @@ export class CharacterController {
     } = params;
 
     const wasGrounded = this.grounded;
+    let jumped = false;
+    this.prevAirTime = this.airTime;
     const moon = planetManager.getMoonState();
 
     // Determine dominant gravitational body (planet vs moon vs station)
@@ -809,6 +1077,8 @@ export class CharacterController {
         const jumpImpulse = onStation ? 6.6 : onMoon ? 6.2 : 7.8;
         _vertVel.copy(this.upDir).multiplyScalar(jumpImpulse);
         this.grounded = false;
+        jumped = true;
+        this.airTime = 1.0;
       }
 
       const grav = onStation ? _gravSample.gravityAccel : onMoon ? 5.8 : 15.5;
@@ -878,10 +1148,21 @@ export class CharacterController {
             this.upDir.z,
           );
       const alt = newDist - groundR;
+      const radialVel = _relVel.dot(this.upDir);
 
-      if (alt <= 0.02) {
+      // Keep character glued to steep downhill slopes when walking/sprinting without jumping
+      let snapDist = 0.02;
+      if (wasGrounded && !this.jetpackEnabled && !jumped && radialVel <= 0.5) {
+        const horizSpeedSq = Math.max(
+          0,
+          _relVel.lengthSq() - radialVel * radialVel,
+        );
+        const hDist = Math.sqrt(horizSpeedSq) * dt;
+        snapDist = Math.min(0.55, Math.max(0.08, hDist * 1.45 + 0.04));
+      }
+
+      if (alt <= snapDist) {
         this.root.position.copy(_bodyCenter).addScaledVector(this.upDir, groundR);
-        const radialVel = _relVel.dot(this.upDir);
         if (radialVel < 0) {
           _relVel.addScaledVector(this.upDir, -radialVel);
         }
@@ -942,11 +1223,20 @@ export class CharacterController {
       }
     }
 
-    // Tree trunk collisions on planet ONLY
-    if (this.activeBody === 'planet' && floraManager && floraEnabled && this.altitude < 24) {
+    // Tree trunk collisions on planet ONLY (tight 10m radius; skip when completely idle)
+    if (
+      this.activeBody === 'planet' &&
+      floraManager &&
+      floraEnabled &&
+      this.altitude < 24 &&
+      (this.speed > 0.02 ||
+        this.root.position.distanceToSquared(this.lastTreeQueryPos) > 0.0025)
+    ) {
+      this.lastTreeQueryPos.copy(this.root.position);
       const treeCount = floraManager.queryTrees(
         this.root.position,
         this.nearbyTrees,
+        10,
       );
       const minTreeDist = 0.72;
       const minTreeDistSq = minTreeDist * minTreeDist;
@@ -1008,19 +1298,39 @@ export class CharacterController {
 
     this.speed = _relVel.length();
 
+    if (this.grounded) {
+      this.airTime = 0;
+    } else if (!jumped) {
+      this.airTime += dt;
+    }
+
+    const animGrounded =
+      this.grounded ||
+      (!this.jetpackEnabled && this.airTime < 0.16 && this.altitude < 0.75);
+
     this.model.setFirstPerson(cameraMode === 'first');
-    this.model.animate(dt, elapsed, {
-      moveSpeed: this.speed,
-      grounded: this.grounded,
-      jetpackActive: this.jetpackEnabled,
-      thrustStrength,
-      crouching: !this.jetpackEnabled && inputs.down,
-      lookPitchRad: this.lookPitchRad,
-    });
+    const ap = this.animParams;
+    ap.moveSpeed = this.speed;
+    ap.grounded = animGrounded;
+    ap.jetpackActive = this.jetpackEnabled;
+    this.jetpackThrust = thrustStrength;
+    ap.thrustStrength = thrustStrength;
+    ap.crouching = !this.jetpackEnabled && inputs.down;
+    ap.lookPitchRad = this.lookPitchRad;
+    ap.forwardSpeed = _relVel.dot(this.forwardDir);
+    ap.strafeSpeed = _relVel.dot(this.rightDir);
+    ap.vertSpeed = _relVel.dot(this.upDir);
+    ap.landingImpact = 0;
+    this.model.animate(dt, elapsed, ap);
+
+    this.updatePuffs(dt, wasGrounded, thrustStrength, cameraMode, params.planet);
   }
 
   public dispose(): void {
     this.scene.remove(this.root);
+    this.scene.remove(this.puffMesh);
+    this.puffGeo.dispose();
+    this.puffMat.dispose();
     this.model.dispose();
   }
 }

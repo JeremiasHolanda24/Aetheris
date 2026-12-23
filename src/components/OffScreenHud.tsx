@@ -63,12 +63,38 @@ export const OffScreenHud = React.forwardRef<
   const onScreenBoxRef = useRef<HTMLDivElement | null>(null);
   const onScreenDotRef = useRef<HTMLDivElement | null>(null);
   const onScreenLabelRef = useRef<HTMLSpanElement | null>(null);
+  const beaconCacheRef = useRef({
+    mode: 'hidden' as 'hidden' | 'off' | 'on',
+    rx: -99999,
+    ry: -99999,
+    angle: 9999,
+    color: '',
+    text: '',
+    lastTextMs: 0,
+  });
 
   const shipOffWrapRef = useRef<HTMLDivElement | null>(null);
   const shipOffArrowRef = useRef<HTMLDivElement | null>(null);
   const shipOffLabelRef = useRef<HTMLSpanElement | null>(null);
   const shipOnWrapRef = useRef<HTMLDivElement | null>(null);
   const shipOnLabelRef = useRef<HTMLSpanElement | null>(null);
+  const shipCacheRef = useRef({
+    mode: 'hidden' as 'hidden' | 'off' | 'on',
+    rx: -99999,
+    ry: -99999,
+    angle: 9999,
+    text: '',
+    lastTextMs: 0,
+  });
+
+  const missionCacheRef = useRef({
+    mode: 'hidden' as 'hidden' | 'off' | 'on',
+    rx: -99999,
+    ry: -99999,
+    angle: 9999,
+    text: '',
+    lastTextMs: 0,
+  });
 
   const stationOffWrapRef = useRef<HTMLDivElement | null>(null);
   const stationOffArrowRef = useRef<HTMLDivElement | null>(null);
@@ -79,10 +105,12 @@ export const OffScreenHud = React.forwardRef<
   const stationOnLabelRef = useRef<HTMLSpanElement | null>(null);
   const stationCacheRef = useRef({
     mode: 'hidden' as 'hidden' | 'off' | 'on',
-    transform: '',
-    opacity: '',
+    rx: -99999,
+    ry: -99999,
+    opacityBucket: -1,
     angle: 9999,
     text: '',
+    lastTextMs: 0,
     flashBucket: -1,
   });
 
@@ -99,6 +127,8 @@ export const OffScreenHud = React.forwardRef<
 
   const sonarWaveRef = useRef<HTMLDivElement | null>(null);
   const sonarWaveVisibleRef = useRef(false);
+  const sonarWaveScaleBucketRef = useRef(-1);
+  const sonarWaveOpacityBucketRef = useRef(-1);
 
   const sonarWrapRefs = useRef<Array<HTMLDivElement | null>>(
     Array(8).fill(null),
@@ -124,13 +154,15 @@ export const OffScreenHud = React.forwardRef<
   const sonarSlotCacheRef = useRef(
     Array.from({ length: 8 }, () => ({
       visible: false,
-      transform: '',
-      opacity: '',
+      rx: -99999,
+      ry: -99999,
+      opacityBucket: -1,
       onScreen: true,
       angle: 9999,
       type: '' as PoiHudMarkerState['type'] | '',
       color: '',
       distText: '',
+      lastTextMs: 0,
     })),
   );
 
@@ -167,88 +199,158 @@ export const OffScreenHud = React.forwardRef<
 
   useImperativeHandle(ref, () => ({
     updateIndicator: (ind: OffScreenIndicatorState) => {
+      const cache = beaconCacheRef.current;
       if (!ind.active) {
-        if (offScreenWrapRef.current) offScreenWrapRef.current.style.display = 'none';
-        if (onScreenWrapRef.current) onScreenWrapRef.current.style.display = 'none';
+        if (cache.mode !== 'hidden') {
+          if (offScreenWrapRef.current) offScreenWrapRef.current.style.visibility = 'hidden';
+          if (onScreenWrapRef.current) onScreenWrapRef.current.style.visibility = 'hidden';
+          cache.mode = 'hidden';
+        }
         return;
       }
 
-      const distText = `${Math.round(ind.distance)}m`;
+      const nowMs = performance.now();
+      const rx = Math.round(ind.x);
+      const ry = Math.round(ind.y);
 
       if (!ind.onScreen) {
-        if (offScreenWrapRef.current) {
-          offScreenWrapRef.current.style.display = 'flex';
-          offScreenWrapRef.current.style.transform = `translate3d(${ind.x}px, ${ind.y}px, 0) translate(-50%, -50%)`;
+        const modeChanged = cache.mode !== 'off';
+        if (modeChanged) {
+          if (offScreenWrapRef.current) offScreenWrapRef.current.style.visibility = 'visible';
+          if (onScreenWrapRef.current) onScreenWrapRef.current.style.visibility = 'hidden';
+          cache.mode = 'off';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.angle = 9999;
+          cache.color = '';
+          cache.text = '';
+          cache.lastTextMs = 0;
         }
-        if (offScreenArrowRef.current) {
-          offScreenArrowRef.current.style.transform = `rotate(${ind.angleDeg}deg)`;
+        if (offScreenWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
+          offScreenWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (offScreenPathRef.current) {
-          offScreenPathRef.current.setAttribute('fill', ind.color);
+        const angle = Math.round(ind.angleDeg);
+        if (offScreenArrowRef.current && cache.angle !== angle) {
+          offScreenArrowRef.current.style.transform = `rotate(${angle}deg)`;
+          cache.angle = angle;
         }
-        if (offScreenLabelRef.current) {
-          offScreenLabelRef.current.style.color = ind.color;
-          offScreenLabelRef.current.textContent = distText;
+        if (cache.color !== ind.color) {
+          if (offScreenPathRef.current) offScreenPathRef.current.setAttribute('fill', ind.color);
+          if (offScreenLabelRef.current) offScreenLabelRef.current.style.color = ind.color;
+          cache.color = ind.color;
         }
-        if (onScreenWrapRef.current) {
-          onScreenWrapRef.current.style.display = 'none';
+        if (offScreenLabelRef.current && (modeChanged || nowMs - cache.lastTextMs >= 200)) {
+          const distText = `${Math.round(ind.distance)}m`;
+          if (cache.text !== distText) {
+            offScreenLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
       } else {
-        if (offScreenWrapRef.current) {
-          offScreenWrapRef.current.style.display = 'none';
+        const modeChanged = cache.mode !== 'on';
+        if (modeChanged) {
+          if (offScreenWrapRef.current) offScreenWrapRef.current.style.visibility = 'hidden';
+          if (onScreenWrapRef.current) onScreenWrapRef.current.style.visibility = 'visible';
+          cache.mode = 'on';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.color = '';
+          cache.text = '';
+          cache.lastTextMs = 0;
         }
-        if (onScreenWrapRef.current) {
-          onScreenWrapRef.current.style.display = 'flex';
-          onScreenWrapRef.current.style.transform = `translate3d(${ind.x}px, ${ind.y}px, 0) translate(-50%, -50%)`;
+        if (onScreenWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
+          onScreenWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (onScreenBoxRef.current) {
-          onScreenBoxRef.current.style.borderColor = ind.color;
+        if (cache.color !== ind.color) {
+          if (onScreenBoxRef.current) onScreenBoxRef.current.style.borderColor = ind.color;
+          if (onScreenDotRef.current) onScreenDotRef.current.style.backgroundColor = ind.color;
+          if (onScreenLabelRef.current) onScreenLabelRef.current.style.color = ind.color;
+          cache.color = ind.color;
         }
-        if (onScreenDotRef.current) {
-          onScreenDotRef.current.style.backgroundColor = ind.color;
-        }
-        if (onScreenLabelRef.current) {
-          onScreenLabelRef.current.style.color = ind.color;
-          onScreenLabelRef.current.textContent = distText;
+        if (onScreenLabelRef.current && (modeChanged || nowMs - cache.lastTextMs >= 200)) {
+          const distText = `${Math.round(ind.distance)}m`;
+          if (cache.text !== distText) {
+            onScreenLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
       }
     },
 
     updateShipIndicator: (ind: OffScreenIndicatorState) => {
+      const cache = shipCacheRef.current;
       if (!ind.active) {
-        if (shipOffWrapRef.current) shipOffWrapRef.current.style.display = 'none';
-        if (shipOnWrapRef.current) shipOnWrapRef.current.style.display = 'none';
+        if (cache.mode !== 'hidden') {
+          if (shipOffWrapRef.current) shipOffWrapRef.current.style.visibility = 'hidden';
+          if (shipOnWrapRef.current) shipOnWrapRef.current.style.visibility = 'hidden';
+          cache.mode = 'hidden';
+        }
         return;
       }
 
-      const distText = formatDist(ind.distance);
+      const nowMs = performance.now();
       const rx = Math.round(ind.x);
       const ry = Math.round(ind.y);
 
       if (!ind.onScreen) {
-        if (shipOffWrapRef.current) {
-          shipOffWrapRef.current.style.display = 'flex';
+        const modeChanged = cache.mode !== 'off';
+        if (modeChanged) {
+          if (shipOffWrapRef.current) shipOffWrapRef.current.style.visibility = 'visible';
+          if (shipOnWrapRef.current) shipOnWrapRef.current.style.visibility = 'hidden';
+          cache.mode = 'off';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.angle = 9999;
+          cache.text = '';
+          cache.lastTextMs = 0;
+        }
+        if (shipOffWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
           shipOffWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (shipOffArrowRef.current) {
-          shipOffArrowRef.current.style.transform = `rotate(${Math.round(ind.angleDeg)}deg)`;
+        const angle = Math.round(ind.angleDeg);
+        if (shipOffArrowRef.current && cache.angle !== angle) {
+          shipOffArrowRef.current.style.transform = `rotate(${angle}deg)`;
+          cache.angle = angle;
         }
-        if (shipOffLabelRef.current) {
-          shipOffLabelRef.current.textContent = distText;
-        }
-        if (shipOnWrapRef.current) {
-          shipOnWrapRef.current.style.display = 'none';
+        if (shipOffLabelRef.current && (modeChanged || nowMs - cache.lastTextMs >= 200)) {
+          const distText = formatDist(ind.distance);
+          if (cache.text !== distText) {
+            shipOffLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
       } else {
-        if (shipOffWrapRef.current) {
-          shipOffWrapRef.current.style.display = 'none';
+        const modeChanged = cache.mode !== 'on';
+        if (modeChanged) {
+          if (shipOffWrapRef.current) shipOffWrapRef.current.style.visibility = 'hidden';
+          if (shipOnWrapRef.current) shipOnWrapRef.current.style.visibility = 'visible';
+          cache.mode = 'on';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.text = '';
+          cache.lastTextMs = 0;
         }
-        if (shipOnWrapRef.current) {
-          shipOnWrapRef.current.style.display = 'flex';
+        if (shipOnWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
           shipOnWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (shipOnLabelRef.current) {
-          shipOnLabelRef.current.textContent = distText;
+        if (shipOnLabelRef.current && (modeChanged || nowMs - cache.lastTextMs >= 200)) {
+          const distText = formatDist(ind.distance);
+          if (cache.text !== distText) {
+            shipOnLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
       }
     },
@@ -258,82 +360,119 @@ export const OffScreenHud = React.forwardRef<
       const clampedAlpha = Math.min(1, Math.max(0, ind.alpha));
       if (!ind.active || clampedAlpha <= 0.01) {
         if (cache.mode !== 'hidden') {
-          if (stationOffWrapRef.current) stationOffWrapRef.current.style.display = 'none';
-          if (stationOnWrapRef.current) stationOnWrapRef.current.style.display = 'none';
+          if (stationOffWrapRef.current) {
+            stationOffWrapRef.current.style.visibility = 'hidden';
+            stationOffWrapRef.current.style.opacity = '0';
+          }
+          if (stationOnWrapRef.current) {
+            stationOnWrapRef.current.style.visibility = 'hidden';
+            stationOnWrapRef.current.style.opacity = '0';
+          }
           cache.mode = 'hidden';
         }
         return;
       }
 
-      const distText = formatDist(ind.distance);
+      const nowMs = performance.now();
       const rx = Math.round(ind.x);
       const ry = Math.round(ind.y);
-      const transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
-      const opacity = (clampedAlpha * (ind.onScreen ? 0.95 : 0.8)).toFixed(2);
-      const flashBucket = Math.round(Math.min(1, Math.max(0, ind.sonarFlash)) * 20);
+      const opacityBucket = Math.round(
+        clampedAlpha * (ind.onScreen ? 0.95 : 0.8) * 25,
+      );
+      const flashBucket = Math.round(Math.min(1, Math.max(0, ind.sonarFlash)) * 12);
 
       if (!ind.onScreen) {
-        if (cache.mode !== 'off') {
-          if (stationOffWrapRef.current) stationOffWrapRef.current.style.display = 'flex';
-          if (stationOnWrapRef.current) stationOnWrapRef.current.style.display = 'none';
+        const modeChanged = cache.mode !== 'off';
+        if (modeChanged) {
+          if (stationOffWrapRef.current) {
+            stationOffWrapRef.current.style.visibility = 'visible';
+          }
+          if (stationOnWrapRef.current) {
+            stationOnWrapRef.current.style.visibility = 'hidden';
+            stationOnWrapRef.current.style.opacity = '0';
+          }
           cache.mode = 'off';
-          cache.transform = '';
-          cache.opacity = '';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.opacityBucket = -1;
           cache.angle = 9999;
           cache.text = '';
+          cache.lastTextMs = 0;
           cache.flashBucket = -1;
         }
-        if (stationOffWrapRef.current && cache.transform !== transform) {
-          stationOffWrapRef.current.style.transform = transform;
-          cache.transform = transform;
+        if (stationOffWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
+          stationOffWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (stationOffWrapRef.current && cache.opacity !== opacity) {
-          stationOffWrapRef.current.style.opacity = opacity;
-          cache.opacity = opacity;
+        if (stationOffWrapRef.current && cache.opacityBucket !== opacityBucket) {
+          stationOffWrapRef.current.style.opacity = (opacityBucket / 25).toFixed(2);
+          cache.opacityBucket = opacityBucket;
         }
         const angle = Math.round(ind.angleDeg);
         if (stationOffArrowRef.current && cache.angle !== angle) {
           stationOffArrowRef.current.style.transform = `rotate(${angle}deg)`;
           cache.angle = angle;
         }
-        if (stationOffLabelRef.current && cache.text !== distText) {
-          stationOffLabelRef.current.textContent = distText;
-          cache.text = distText;
+        if (
+          stationOffLabelRef.current &&
+          (modeChanged || nowMs - cache.lastTextMs >= 200)
+        ) {
+          const distText = formatDist(ind.distance);
+          if (cache.text !== distText) {
+            stationOffLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
         if (stationOffIconRef.current && cache.flashBucket !== flashBucket) {
-          const f = flashBucket / 20;
-          stationOffIconRef.current.style.transform = f > 0 ? `scale(${(1 + f * 0.45).toFixed(2)})` : '';
-          stationOffIconRef.current.style.boxShadow =
-            f > 0 ? `0 0 ${Math.round(14 * f)}px rgba(192,132,252,${(0.75 * f).toFixed(2)})` : 'none';
+          const f = flashBucket / 12;
+          stationOffIconRef.current.style.transform =
+            f > 0 ? `scale(${(1 + f * 0.35).toFixed(2)})` : 'scale(1)';
           cache.flashBucket = flashBucket;
         }
       } else {
-        if (cache.mode !== 'on') {
-          if (stationOffWrapRef.current) stationOffWrapRef.current.style.display = 'none';
-          if (stationOnWrapRef.current) stationOnWrapRef.current.style.display = 'flex';
+        const modeChanged = cache.mode !== 'on';
+        if (modeChanged) {
+          if (stationOffWrapRef.current) {
+            stationOffWrapRef.current.style.visibility = 'hidden';
+            stationOffWrapRef.current.style.opacity = '0';
+          }
+          if (stationOnWrapRef.current) {
+            stationOnWrapRef.current.style.visibility = 'visible';
+          }
           cache.mode = 'on';
-          cache.transform = '';
-          cache.opacity = '';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.opacityBucket = -1;
           cache.text = '';
+          cache.lastTextMs = 0;
           cache.flashBucket = -1;
         }
-        if (stationOnWrapRef.current && cache.transform !== transform) {
-          stationOnWrapRef.current.style.transform = transform;
-          cache.transform = transform;
+        if (stationOnWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
+          stationOnWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (stationOnWrapRef.current && cache.opacity !== opacity) {
-          stationOnWrapRef.current.style.opacity = opacity;
-          cache.opacity = opacity;
+        if (stationOnWrapRef.current && cache.opacityBucket !== opacityBucket) {
+          stationOnWrapRef.current.style.opacity = (opacityBucket / 25).toFixed(2);
+          cache.opacityBucket = opacityBucket;
         }
-        if (stationOnLabelRef.current && cache.text !== distText) {
-          stationOnLabelRef.current.textContent = distText;
-          cache.text = distText;
+        if (
+          stationOnLabelRef.current &&
+          (modeChanged || nowMs - cache.lastTextMs >= 200)
+        ) {
+          const distText = formatDist(ind.distance);
+          if (cache.text !== distText) {
+            stationOnLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
         if (stationOnIconRef.current && cache.flashBucket !== flashBucket) {
-          const f = flashBucket / 20;
-          stationOnIconRef.current.style.transform = f > 0 ? `scale(${(1 + f * 0.5).toFixed(2)})` : '';
-          stationOnIconRef.current.style.boxShadow =
-            f > 0 ? `0 0 ${Math.round(16 * f)}px rgba(192,132,252,${(0.8 * f).toFixed(2)})` : 'none';
+          const f = flashBucket / 12;
+          stationOnIconRef.current.style.transform =
+            f > 0 ? `scale(${(1 + f * 0.4).toFixed(2)})` : 'scale(1)';
           cache.flashBucket = flashBucket;
         }
       }
@@ -342,40 +481,73 @@ export const OffScreenHud = React.forwardRef<
     updateMissionMarker: (
       ind: OffScreenIndicatorState & { label: string },
     ) => {
+      const cache = missionCacheRef.current;
       if (!ind.active) {
-        if (missionOffWrapRef.current) missionOffWrapRef.current.style.display = 'none';
-        if (missionOnWrapRef.current) missionOnWrapRef.current.style.display = 'none';
+        if (cache.mode !== 'hidden') {
+          if (missionOffWrapRef.current) missionOffWrapRef.current.style.visibility = 'hidden';
+          if (missionOnWrapRef.current) missionOnWrapRef.current.style.visibility = 'hidden';
+          cache.mode = 'hidden';
+        }
         return;
       }
 
-      const distText = `${ind.label} · ${Math.round(ind.distance)}m`;
+      const nowMs = performance.now();
       const rx = Math.round(ind.x);
       const ry = Math.round(ind.y);
 
       if (!ind.onScreen) {
-        if (missionOffWrapRef.current) {
-          missionOffWrapRef.current.style.display = 'flex';
+        const modeChanged = cache.mode !== 'off';
+        if (modeChanged) {
+          if (missionOffWrapRef.current) missionOffWrapRef.current.style.visibility = 'visible';
+          if (missionOnWrapRef.current) missionOnWrapRef.current.style.visibility = 'hidden';
+          cache.mode = 'off';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.angle = 9999;
+          cache.text = '';
+          cache.lastTextMs = 0;
+        }
+        if (missionOffWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
           missionOffWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (missionOffArrowRef.current) {
-          missionOffArrowRef.current.style.transform = `rotate(${Math.round(ind.angleDeg)}deg)`;
+        const angle = Math.round(ind.angleDeg);
+        if (missionOffArrowRef.current && cache.angle !== angle) {
+          missionOffArrowRef.current.style.transform = `rotate(${angle}deg)`;
+          cache.angle = angle;
         }
-        if (missionOffLabelRef.current) {
-          missionOffLabelRef.current.textContent = distText;
-        }
-        if (missionOnWrapRef.current) {
-          missionOnWrapRef.current.style.display = 'none';
+        if (missionOffLabelRef.current && (modeChanged || nowMs - cache.lastTextMs >= 200)) {
+          const distText = `${ind.label} · ${Math.round(ind.distance)}m`;
+          if (cache.text !== distText) {
+            missionOffLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
       } else {
-        if (missionOffWrapRef.current) {
-          missionOffWrapRef.current.style.display = 'none';
+        const modeChanged = cache.mode !== 'on';
+        if (modeChanged) {
+          if (missionOffWrapRef.current) missionOffWrapRef.current.style.visibility = 'hidden';
+          if (missionOnWrapRef.current) missionOnWrapRef.current.style.visibility = 'visible';
+          cache.mode = 'on';
+          cache.rx = -99999;
+          cache.ry = -99999;
+          cache.text = '';
+          cache.lastTextMs = 0;
         }
-        if (missionOnWrapRef.current) {
-          missionOnWrapRef.current.style.display = 'flex';
+        if (missionOnWrapRef.current && (cache.rx !== rx || cache.ry !== ry)) {
           missionOnWrapRef.current.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          cache.rx = rx;
+          cache.ry = ry;
         }
-        if (missionOnLabelRef.current) {
-          missionOnLabelRef.current.textContent = distText;
+        if (missionOnLabelRef.current && (modeChanged || nowMs - cache.lastTextMs >= 200)) {
+          const distText = `${ind.label} · ${Math.round(ind.distance)}m`;
+          if (cache.text !== distText) {
+            missionOnLabelRef.current.textContent = distText;
+            cache.text = distText;
+          }
+          cache.lastTextMs = nowMs;
         }
       }
     },
@@ -403,20 +575,31 @@ export const OffScreenHud = React.forwardRef<
       if (!waveEl) return;
       if (sonar.waveProgress < 0 || sonar.waveProgress >= 1) {
         if (sonarWaveVisibleRef.current) {
-          waveEl.style.display = 'none';
+          waveEl.style.visibility = 'hidden';
+          waveEl.style.opacity = '0';
           sonarWaveVisibleRef.current = false;
+          sonarWaveScaleBucketRef.current = -1;
+          sonarWaveOpacityBucketRef.current = -1;
         }
         return;
       }
       if (!sonarWaveVisibleRef.current) {
-        waveEl.style.display = 'block';
+        waveEl.style.visibility = 'visible';
         sonarWaveVisibleRef.current = true;
       }
       const p = sonar.waveProgress;
-      const scale = 0.08 + p * 2.15;
-      const opacity = Math.max(0, (1 - p) * (1 - p * 0.25) * 0.85);
-      waveEl.style.transform = `translate(-50%, -50%) scale(${scale.toFixed(3)})`;
-      waveEl.style.opacity = opacity.toFixed(3);
+      const scaleBucket = Math.round((0.08 + p * 1.95) * 100);
+      if (scaleBucket !== sonarWaveScaleBucketRef.current) {
+        sonarWaveScaleBucketRef.current = scaleBucket;
+        waveEl.style.transform = `translate3d(-50%, -50%, 0) scale(${(scaleBucket / 100).toFixed(2)})`;
+      }
+      const opacityBucket = Math.round(
+        Math.max(0, (1 - p) * (1 - p * 0.25) * 0.85) * 50,
+      );
+      if (opacityBucket !== sonarWaveOpacityBucketRef.current) {
+        sonarWaveOpacityBucketRef.current = opacityBucket;
+        waveEl.style.opacity = (opacityBucket / 50).toFixed(2);
+      }
     },
 
     updateSonarMarkers: (
@@ -425,6 +608,7 @@ export const OffScreenHud = React.forwardRef<
     ) => {
       const cache = sonarSlotCacheRef.current;
       const clampedAlpha = Math.min(1, Math.max(0, alpha));
+      const nowMs = performance.now();
       for (let i = 0; i < 8; i++) {
         const wrap = sonarWrapRefs.current[i];
         const arrow = sonarArrowRefs.current[i];
@@ -439,29 +623,37 @@ export const OffScreenHud = React.forwardRef<
 
         if (!m || !m.active || clampedAlpha <= 0.01) {
           if (c.visible) {
-            wrap.style.display = 'none';
+            wrap.style.visibility = 'hidden';
+            wrap.style.opacity = '0';
             c.visible = false;
           }
           continue;
         }
 
-        if (!c.visible) {
-          wrap.style.display = 'flex';
+        const becameVisible = !c.visible;
+        if (becameVisible) {
+          wrap.style.visibility = 'visible';
           c.visible = true;
+          c.rx = -99999;
+          c.ry = -99999;
+          c.opacityBucket = -1;
+          c.lastTextMs = 0;
         }
 
         const rx = Math.round(m.x);
         const ry = Math.round(m.y);
-        const transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
-        if (c.transform !== transform) {
-          wrap.style.transform = transform;
-          c.transform = transform;
+        if (c.rx !== rx || c.ry !== ry) {
+          wrap.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+          c.rx = rx;
+          c.ry = ry;
         }
 
-        const opacity = (clampedAlpha * (m.onScreen ? 0.95 : 0.78)).toFixed(2);
-        if (c.opacity !== opacity) {
-          wrap.style.opacity = opacity;
-          c.opacity = opacity;
+        const opacityBucket = Math.round(
+          clampedAlpha * (m.onScreen ? 0.95 : 0.78) * 25,
+        );
+        if (c.opacityBucket !== opacityBucket) {
+          wrap.style.opacity = (opacityBucket / 25).toFixed(2);
+          c.opacityBucket = opacityBucket;
         }
 
         if (arrow) {
@@ -498,10 +690,13 @@ export const OffScreenHud = React.forwardRef<
           c.color = m.color;
         }
 
-        const distText = formatDist(m.distance);
-        if (c.distText !== distText) {
-          distEl.textContent = distText;
-          c.distText = distText;
+        if (becameVisible || nowMs - c.lastTextMs >= 200) {
+          const distText = formatDist(m.distance);
+          if (c.distText !== distText) {
+            distEl.textContent = distText;
+            c.distText = distText;
+          }
+          c.lastTextMs = nowMs;
         }
       }
     },
@@ -636,7 +831,10 @@ export const OffScreenHud = React.forwardRef<
           : 'bg-[#090c16]/95 border-sky-400/45 text-sky-200';
 
   return (
-    <div className="pointer-events-none fixed inset-0 z-10 overflow-hidden">
+    <div
+      className="pointer-events-none fixed inset-0 z-10 overflow-hidden"
+      style={{ contain: 'layout style' }}
+    >
       {/* Cheap Always-Mounted Atmospheric Re-Entry Edge Heat Glow */}
       <div
         ref={reentryGlowRef}
@@ -723,27 +921,39 @@ export const OffScreenHud = React.forwardRef<
         </g>
       </svg>
 
-      {/* Expanding HUD Sonar Wave (pure DOM/SVG overlay animated via ref) */}
+      {/* Expanding HUD Sonar Wave (pure GPU-composited ring, zero blur shadows) */}
       <div
         ref={sonarWaveRef}
         aria-hidden="true"
         style={{
-          display: 'none',
+          visibility: 'hidden',
           opacity: 0,
+          transform: 'translate3d(-50%, -50%, 0) scale(0.08)',
           willChange: 'transform, opacity',
+          contain: 'layout style paint',
+          backfaceVisibility: 'hidden',
+          background:
+            'radial-gradient(circle, transparent 91%, rgba(34,211,238,0.20) 97%, rgba(34,211,238,0.08) 100%)',
         }}
-        className="fixed left-1/2 top-1/2 w-[110vmin] h-[110vmin] rounded-full border-2 border-cyan-300/80 shadow-[0_0_28px_rgba(34,211,238,0.45)_inset,0_0_24px_rgba(34,211,238,0.35)] pointer-events-none"
+        className="fixed left-1/2 top-1/2 w-[86vmin] h-[86vmin] rounded-full border-2 border-cyan-300/85 pointer-events-none"
       />
 
-      {/* Up to 8 Sonar-Revealed POI Markers (dashed ring + SVG type icon + distance) */}
+      {/* Up to 8 Sonar-Revealed POI Markers (isolated GPU layers + throttled text) */}
       {SONAR_SLOT_INDICES.map((slot) => (
         <div
           key={`sonar-${slot}`}
           ref={(el) => {
             sonarWrapRefs.current[slot] = el;
           }}
-          style={{ display: 'none' }}
-          className="absolute left-0 top-0 flex-col items-center pointer-events-none"
+          style={{
+            visibility: 'hidden',
+            opacity: 0,
+            transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+            willChange: 'transform, opacity',
+            contain: 'layout style',
+            backfaceVisibility: 'hidden',
+          }}
+          className="absolute left-0 top-0 flex flex-col items-center pointer-events-none min-w-[44px]"
         >
           <div
             ref={(el) => {
@@ -760,7 +970,7 @@ export const OffScreenHud = React.forwardRef<
             ref={(el) => {
               sonarRingRefs.current[slot] = el;
             }}
-            className="w-7 h-7 rounded-full border-2 border-dashed bg-[#05050d]/80 flex items-center justify-center"
+            className="w-7 h-7 rounded-full border-2 bg-[#05050d]/85 flex items-center justify-center"
           >
             <svg
               ref={(el) => {
@@ -824,7 +1034,7 @@ export const OffScreenHud = React.forwardRef<
             ref={(el) => {
               sonarDistRefs.current[slot] = el;
             }}
-            className="mt-0.5 px-1 py-0.5 text-[10px] font-medium leading-none font-mono-tabular bg-[#05050d]/85 rounded whitespace-nowrap"
+            className="mt-0.5 px-1 py-0.5 text-[10px] font-medium leading-none font-mono-tabular bg-[#05050d]/85 rounded whitespace-nowrap text-center min-w-[36px]"
           >
             0m
           </span>
@@ -846,8 +1056,8 @@ export const OffScreenHud = React.forwardRef<
             viewBox="0 0 48 48"
             fill="none"
             className={`${
-              targetLocked ? 'text-amber-300' : 'text-sky-300/85'
-            } drop-shadow-[0_0_4px_rgba(5,5,13,0.9)] transition-colors duration-150`}
+              targetLocked ? 'text-amber-300' : 'text-sky-300/90'
+            } transition-colors duration-150`}
           >
             <path
               d="M15 9H9V15M33 9H39V15M15 39H9V33M33 39H39V33"
@@ -892,7 +1102,14 @@ export const OffScreenHud = React.forwardRef<
       {/* Off-Screen Arrow Indicator (Beacon) */}
       <div
         ref={offScreenWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[44px]"
       >
         <div ref={offScreenArrowRef}>
           <svg
@@ -923,7 +1140,14 @@ export const OffScreenHud = React.forwardRef<
       {/* On-Screen Target Reticle (Beacon) */}
       <div
         ref={onScreenWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[44px]"
       >
         <div
           ref={onScreenBoxRef}
@@ -942,7 +1166,14 @@ export const OffScreenHud = React.forwardRef<
       {/* Off-Screen Arrow Indicator (Ship when > 60m on foot) */}
       <div
         ref={shipOffWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[44px]"
       >
         <div ref={shipOffArrowRef}>
           <svg
@@ -986,7 +1217,14 @@ export const OffScreenHud = React.forwardRef<
       {/* On-Screen Marker (Ship when > 60m on foot) */}
       <div
         ref={shipOnWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[44px]"
       >
         <div className="w-7 h-7 rounded-full border border-cyan-400/80 bg-[#05050d]/80 flex items-center justify-center">
           <svg
@@ -1013,7 +1251,15 @@ export const OffScreenHud = React.forwardRef<
       {/* Off-Screen Arrow Indicator (Space Station) */}
       <div
         ref={stationOffWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          opacity: 0,
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform, opacity',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[48px]"
       >
         <div ref={stationOffArrowRef}>
           <svg
@@ -1034,7 +1280,8 @@ export const OffScreenHud = React.forwardRef<
         </div>
         <div
           ref={stationOffIconRef}
-          className="mt-0.5 flex items-center gap-1 px-1.5 py-0.5 bg-[#05050d]/85 border border-dashed border-violet-400/55 rounded whitespace-nowrap transition-transform duration-150"
+          style={{ willChange: 'transform' }}
+          className="mt-0.5 flex items-center gap-1 px-1.5 py-0.5 bg-[#05050d]/85 border border-violet-400/70 rounded whitespace-nowrap"
         >
           <svg
             width="13"
@@ -1064,11 +1311,20 @@ export const OffScreenHud = React.forwardRef<
       {/* On-Screen Marker (Space Station, Sonar-Only) */}
       <div
         ref={stationOnWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          opacity: 0,
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform, opacity',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[44px]"
       >
         <div
           ref={stationOnIconRef}
-          className="w-7 h-7 rounded-full border-2 border-dashed border-violet-400/90 bg-[#05050d]/80 flex items-center justify-center transition-transform duration-150"
+          style={{ willChange: 'transform' }}
+          className="w-7 h-7 rounded-full border-2 border-violet-400/90 bg-[#05050d]/85 flex items-center justify-center"
         >
           <svg
             width="16"
@@ -1098,7 +1354,14 @@ export const OffScreenHud = React.forwardRef<
       {/* Off-Screen Arrow Indicator (Explore Mission Ruins #fbbf24) */}
       <div
         ref={missionOffWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[76px]"
       >
         <div ref={missionOffArrowRef}>
           <svg
@@ -1128,7 +1391,14 @@ export const OffScreenHud = React.forwardRef<
       {/* On-Screen Marker (Explore Mission Ruins #fbbf24) */}
       <div
         ref={missionOnWrapRef}
-        className="absolute left-0 top-0 flex-col items-center hidden"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center min-w-[76px]"
       >
         <div className="w-6 h-6 border-2 border-amber-400 rotate-45 flex items-center justify-center bg-amber-500/15">
           <div className="w-1.5 h-1.5 bg-amber-300" />

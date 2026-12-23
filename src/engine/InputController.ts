@@ -51,6 +51,7 @@ export class InputController {
   private readonly onTriggerSonar?: () => void;
 
   private playerMode: PlayerMode = 'ship';
+  private enabled = true;
   private keysDown = new Set<string>();
   private activeFirePointerIds = new Set<number>();
   private activeLookPointerId: number | null = null;
@@ -137,6 +138,7 @@ export class InputController {
     this.boundOnKeyUp = this.handleKeyUp.bind(this);
     this.boundOnPointerDown = (e: PointerEvent) => {
       this.onUnlockAudio();
+      if (!this.enabled) return;
       if (this.getCameraMode() === 'orbit') return;
       if (this.playerMode === 'character') {
         if (this.activeLookPointerId === null) {
@@ -151,6 +153,7 @@ export class InputController {
       }
     };
     this.boundOnPointerMove = (e: PointerEvent) => {
+      if (!this.enabled) return;
       if (
         this.playerMode === 'character' &&
         this.getCameraMode() !== 'orbit' &&
@@ -202,13 +205,29 @@ export class InputController {
     this.pendingJumpEdge = false;
   }
 
+  public setEnabled(enabled: boolean): void {
+    if (this.enabled === enabled) return;
+    this.enabled = enabled;
+    if (!enabled) {
+      this.releaseAllInputs();
+    }
+  }
+
   public setVirtualInputs(inputs: VirtualInputs): void {
     const curUp = Boolean(inputs.charUp);
     if (curUp && !this.prevVirtualUp && this.playerMode === 'character') {
       this.pendingJumpEdge = true;
     }
     this.prevVirtualUp = curUp;
-    this.virtualInputs = { ...inputs };
+    const dst = this.virtualInputs;
+    dst.thrust = inputs.thrust;
+    dst.turn = inputs.turn;
+    dst.pitch = inputs.pitch;
+    dst.boost = inputs.boost;
+    dst.firing = inputs.firing;
+    dst.charUp = curUp;
+    dst.charDown = Boolean(inputs.charDown);
+    dst.collect = Boolean(inputs.collect);
   }
 
   public clearFirePointers(): void {
@@ -323,6 +342,7 @@ export class InputController {
   }
 
   private handleKeyDown(e: KeyboardEvent): void {
+    if (!this.enabled) return;
     const tag = document.activeElement?.tagName;
     if (tag === 'TEXTAREA' || tag === 'SELECT') return;
     if (tag === 'INPUT' && e.code.startsWith('Arrow')) return;
