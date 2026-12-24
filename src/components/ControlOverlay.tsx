@@ -1,4 +1,11 @@
-import React, { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import React, {
+  lazy,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+} from 'react';
 import {
   ArrowDownToLine,
   ArrowUpFromLine,
@@ -13,7 +20,6 @@ import {
   Maximize2,
   Minimize2,
   Orbit,
-  Play,
   Radio,
   RotateCcw,
   Settings,
@@ -25,7 +31,6 @@ import {
 } from 'lucide-react';
 import {
   CameraMode,
-  CharacterCameraMode,
   DiagnosticFlags,
   OtherDrawBreakdown,
   QualityLevel,
@@ -33,11 +38,25 @@ import {
   StationColliderStats,
   TelemetrySnapshot,
 } from '../types/simulation';
+import { DockBackdropTab } from './dock/DockBackdropTab';
+import { DockCameraTab } from './dock/DockCameraTab';
+import { DockFlightTab } from './dock/DockFlightTab';
+import { DockFooter } from './dock/DockFooter';
+import { DockPlanetTab } from './dock/DockPlanetTab';
 import type { StationTestSpot } from '../engine/SpaceStationManager';
+
+const LazyDiagnosticsPanel = lazy(() => import('./DiagnosticsPanel'));
+const LazyDebugTelemetryReadout = lazy(() =>
+  import('./DiagnosticsPanel').then((mod) => ({
+    default: mod.DebugTelemetryReadout,
+  })),
+);
 
 interface TelemetryHeaderProps {
   telemetry: TelemetrySnapshot;
   showFps: boolean;
+  debugEnabled?: boolean;
+  onToggleDebugMode?: () => void;
   dockOpen: boolean;
   backpackOpen: boolean;
   isFullscreen: boolean;
@@ -88,6 +107,8 @@ export const TelemetryHeader = React.memo(
       {
         telemetry,
         showFps,
+        debugEnabled = false,
+        onToggleDebugMode,
         dockOpen,
         backpackOpen,
         isFullscreen,
@@ -151,6 +172,24 @@ export const TelemetryHeader = React.memo(
       const lastInSpaceRef = useRef<boolean | null>(null);
       const lastAtmoPctRef = useRef<number>(-1);
       const lastFpsNumRef = useRef<number>(-1);
+      const fpsTapCountRef = useRef<number>(0);
+      const fpsLastTapMsRef = useRef<number>(0);
+
+      const handleFpsTap = useCallback(() => {
+        if (!onToggleDebugMode) return;
+        const now = performance.now();
+        if (now - fpsLastTapMsRef.current > 600) {
+          fpsTapCountRef.current = 1;
+        } else {
+          fpsTapCountRef.current += 1;
+        }
+        fpsLastTapMsRef.current = now;
+        if (fpsTapCountRef.current >= 7) {
+          fpsTapCountRef.current = 0;
+          fpsLastTapMsRef.current = 0;
+          onToggleDebugMode();
+        }
+      }, [onToggleDebugMode]);
 
       const applyFuelHullDom = (
         fuel: number,
@@ -775,13 +814,19 @@ export const TelemetryHeader = React.memo(
         </button>
 
         {showFps && (
-          <span
-            ref={fpsTextRef}
-            className="px-2 py-1 text-[10px] font-mono-tabular text-slate-400 bg-[#090c16]/85 border border-white/10 rounded-md whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={handleFpsTap}
+            className="px-2 py-1 text-[10px] font-mono-tabular text-slate-400 bg-[#090c16]/85 border border-white/10 rounded-md whitespace-nowrap shrink-0 flex items-center gap-1.5 cursor-pointer select-none"
             title="FPS médio (~1s)"
           >
-            {telemetry.fps} FPS
-          </span>
+            <span ref={fpsTextRef}>{telemetry.fps} FPS</span>
+            {debugEnabled && (
+              <span className="text-[9px] font-semibold tracking-wider text-amber-300/90">
+                DEBUG
+              </span>
+            )}
+          </button>
         )}
         </div>
       </header>
@@ -836,67 +881,11 @@ interface ControlDockProps {
   onScanStationLightLeaks: () => void;
   showReturnToTitle?: boolean;
   onReturnToTitle?: () => void;
+  debugEnabled?: boolean;
+  onDebugLoadError?: () => void;
 }
 
 type DockTab = 'flight' | 'planet' | 'backdrop' | 'camera';
-
-interface SliderRowProps {
-  id: string;
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  step: number;
-  unit?: string;
-  decimals?: number;
-  activeSliderId: string | null;
-  onStartDrag: (id: string) => void;
-  onChange: (val: number) => void;
-}
-
-const SliderRow: React.FC<SliderRowProps> = ({
-  id,
-  label,
-  value,
-  min,
-  max,
-  step,
-  unit = '',
-  decimals = 0,
-  activeSliderId,
-  onStartDrag,
-  onChange,
-}) => {
-  const isOtherDragging = activeSliderId !== null && activeSliderId !== id;
-
-  return (
-    <label
-      className={`flex flex-col gap-1.5 min-w-0 transition-opacity duration-150 ${
-        isOtherDragging ? 'opacity-15' : 'opacity-100'
-      }`}
-    >
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="text-slate-200 truncate">{label}</span>
-        <span className="font-mono-tabular text-amber-400 shrink-0">
-          {value.toFixed(decimals)}
-          {unit}
-        </span>
-      </div>
-      <input
-        type="range"
-        className="flight-slider w-full"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onPointerDown={() => onStartDrag(id)}
-        onMouseDown={() => onStartDrag(id)}
-        onTouchStart={() => onStartDrag(id)}
-        onChange={(e) => onChange(parseFloat(e.target.value))}
-      />
-    </label>
-  );
-};
 
 export const ControlDock: React.FC<ControlDockProps> = React.memo(
   ({
@@ -943,6 +932,8 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
     onScanStationLightLeaks,
     showReturnToTitle = false,
     onReturnToTitle,
+    debugEnabled = false,
+    onDebugLoadError,
   }) => {
     const [activeTab, setActiveTab] = useState<DockTab>('flight');
     const [confirmNewGame, setConfirmNewGame] = useState(false);
@@ -1125,680 +1116,84 @@ export const ControlDock: React.FC<ControlDockProps> = React.memo(
           {/* Tab Body */}
           <div className="pt-3">
             {activeTab === 'flight' && (
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 sm:gap-4 items-end">
-                <SliderRow
-                  id="thrustForce"
-                  label="Propulsão"
-                  value={config.ship.thrustForce}
-                  min={12}
-                  max={90}
-                  step={1}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      ship: { ...prev.ship, thrustForce: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="rotationSpeed"
-                  label="Vel. Rotação"
-                  value={config.ship.rotationSpeed}
-                  min={40}
-                  max={220}
-                  step={5}
-                  unit="°/s"
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      ship: { ...prev.ship, rotationSpeed: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="maxSpeed"
-                  label="Vel. Máxima"
-                  value={config.ship.maxSpeed}
-                  min={20}
-                  max={140}
-                  step={2}
-                  unit=" m/s"
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      ship: { ...prev.ship, maxSpeed: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="drag"
-                  label="Inércia / Drag"
-                  value={config.ship.drag}
-                  min={0.9}
-                  max={0.996}
-                  step={0.002}
-                  decimals={3}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      ship: { ...prev.ship, drag: v },
-                    }))
-                  }
-                />
-                <button
-                  type="button"
-                  onClick={() =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      ship: {
-                        ...prev.ship,
-                        invertPitch: !prev.ship.invertPitch,
-                      },
-                    }))
-                  }
-                  className={`col-span-2 sm:col-span-1 px-2.5 py-2 text-xs font-medium rounded-md border transition-all whitespace-nowrap cursor-pointer ${
-                    isDraggingAny ? 'opacity-15' : 'opacity-100'
-                  } ${
-                    config.ship.invertPitch
-                      ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
-                      : 'bg-slate-800 text-slate-300 border-white/10'
-                  }`}
-                >
-                  {config.ship.invertPitch ? 'Pitch: Invertido' : 'Pitch: Normal'}
-                </button>
-              </div>
+              <DockFlightTab
+                config={config}
+                activeSliderId={activeSliderId}
+                isDraggingAny={isDraggingAny}
+                onActiveSliderChange={onActiveSliderChange}
+                onUpdateConfig={onUpdateConfig}
+              />
             )}
 
             {activeTab === 'planet' && (
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 sm:gap-4 items-end">
-                <SliderRow
-                  id="planetRadius"
-                  label="Raio Planeta"
-                  value={config.planet.planetRadius}
-                  min={100}
-                  max={700}
-                  step={10}
-                  unit="m"
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      planet: { ...prev.planet, planetRadius: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="maxHeight"
-                  label="Altura Relevos"
-                  value={config.planet.maxHeight}
-                  min={2}
-                  max={28}
-                  step={1}
-                  unit="m"
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      planet: { ...prev.planet, maxHeight: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="noiseScale"
-                  label="Escala Ruído"
-                  value={config.planet.noiseScale}
-                  min={0.015}
-                  max={0.1}
-                  step={0.005}
-                  decimals={3}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      planet: { ...prev.planet, noiseScale: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="atmosphereHeight"
-                  label="Atmosfera"
-                  value={config.planet.atmosphereHeight}
-                  min={25}
-                  max={140}
-                  step={5}
-                  unit="m"
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      planet: { ...prev.planet, atmosphereHeight: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="seaLevel"
-                  label="Nível do mar"
-                  value={config.planet.seaLevel}
-                  min={-0.6}
-                  max={0.4}
-                  step={0.01}
-                  decimals={2}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      planet: { ...prev.planet, seaLevel: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="floraDensity"
-                  label="Densidade da flora"
-                  value={config.flora.density}
-                  min={0}
-                  max={1.5}
-                  step={0.05}
-                  decimals={2}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      flora: { ...prev.flora, density: v },
-                    }))
-                  }
-                />
-                <div
-                  className={`flex items-center gap-2 col-span-2 sm:col-span-3 transition-opacity duration-150 ${
-                    isDraggingAny ? 'opacity-15' : 'opacity-100'
-                  }`}
-                >
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={config.flora.enabled}
-                    onClick={() =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        flora: {
-                          ...prev.flora,
-                          enabled: !prev.flora.enabled,
-                        },
-                      }))
-                    }
-                    className={`flex-1 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer flex items-center justify-center gap-2 ${
-                      config.flora.enabled
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-400/50'
-                        : 'bg-slate-800 text-slate-300 border-white/10'
-                    }`}
-                  >
-                    <span>Flora</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        planet: {
-                          ...prev.planet,
-                          showContours: !prev.planet.showContours,
-                        },
-                      }))
-                    }
-                    className={`flex-1 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                      config.planet.showContours
-                        ? 'bg-sky-500/20 text-sky-300 border-sky-400/50'
-                        : 'bg-slate-800 text-slate-300 border-white/10'
-                    }`}
-                  >
-                    Contornos
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateConfig((prev) => ({
-                        ...prev,
-                        planet: {
-                          ...prev.planet,
-                          wireframe: !prev.planet.wireframe,
-                        },
-                      }))
-                    }
-                    className={`flex-1 px-2.5 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer ${
-                      config.planet.wireframe
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
-                        : 'bg-slate-800 text-slate-300 border-white/10'
-                    }`}
-                  >
-                    Malha
-                  </button>
-                </div>
-
-                {/* Diagnóstico (não persistido) */}
-                <div
-                  className={`col-span-2 sm:col-span-3 pt-2 border-t border-white/10 transition-opacity duration-150 ${
-                    isDraggingAny ? 'opacity-15 pointer-events-none' : 'opacity-100'
-                  }`}
-                >
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-                    <div className="text-[11px] font-medium text-slate-400">
-                      Diagnóstico (reinicia ao recarregar)
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={benchmarkActive}
-                        onClick={onTeleportNearestPoi}
-                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-cyan-500/20 text-cyan-200 border-cyan-400/45 hover:bg-cyan-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
-                      >
-                        <LocateFixed className="w-3 h-3" />
-                        <span>Teleportar ao POI mais próximo</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={benchmarkActive}
-                        onClick={onTeleportToStationPlatform1}
-                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-violet-500/20 text-violet-200 border-violet-400/45 hover:bg-violet-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
-                      >
-                        <Orbit className="w-3 h-3" />
-                        <span>Teleportar para a plataforma 1</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={benchmarkActive}
-                        onClick={onTeleportToStationConcourse}
-                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-teal-500/20 text-teal-200 border-teal-400/45 hover:bg-teal-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
-                      >
-                        <Orbit className="w-3 h-3" />
-                        <span>Teleportar para o saguão</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={benchmarkActive}
-                        onClick={onStartDescentBenchmark}
-                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-amber-500/20 text-amber-200 border-amber-400/45 hover:bg-amber-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>Benchmark de descida</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={benchmarkActive}
-                        onClick={onStartBenchmark}
-                        className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-sky-500/20 text-sky-200 border-sky-400/45 hover:bg-sky-500/30 disabled:opacity-40 transition-colors whitespace-nowrap cursor-pointer flex items-center gap-1.5"
-                      >
-                        <Play className="w-3 h-3" />
-                        <span>Rodar benchmark</span>
-                      </button>
-                    </div>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    {(
-                      [
-                        { key: 'noReentryGlow', label: 'Brilho de reentrada desligado' },
-                        { key: 'noReentryParticles', label: 'Sem partículas de reentrada' },
-                        { key: 'noPois', label: 'Sem POIs' },
-                        { key: 'noPoiEffects', label: 'Sem fumaça/efeitos de POI' },
-                        { key: 'noFuelHullBars', label: 'Sem barras de combustível e casco' },
-                        { key: 'noAutosave', label: 'Sem salvar progresso' },
-                        { key: 'noSonarCooldown', label: 'Sonar sem recarga' },
-                        { key: 'simpleTerrain', label: 'Terreno simples' },
-                        { key: 'noAtmosphere', label: 'Sem atmosfera' },
-                        { key: 'noSpaceBackdrop', label: 'Sem estrelas e nebulosa' },
-                        { key: 'noFlora', label: 'Sem flora' },
-                        { key: 'hideShip', label: 'Esconder nave' },
-                        { key: 'hideCharacter', label: 'Esconder personagem' },
-                        { key: 'halfResolution', label: 'Resolução 0.5x' },
-                        { key: 'noProceduralGrass', label: 'Sem grama procedural' },
-                        { key: 'noContours', label: 'Sem contornos' },
-                        { key: 'noPixelBiomeBlend', label: 'Sem mistura de bioma por pixel' },
-                        { key: 'noReceiveShadow', label: 'Sem receber sombra' },
-                        { key: 'noNoiseDetail', label: 'Sem detalhe de ruído' },
-                        { key: 'terrainNoTexture', label: 'Terreno sem textura' },
-                        { key: 'terrainNoLighting', label: 'Terreno sem luz/normal' },
-                        { key: 'terrainNoSkyAtmo', label: 'Terreno sem sombra do ceu/atmosfera' },
-                        { key: 'terrainFewerPatches', label: 'Terreno com menos patches' },
-                        { key: 'useStandardTerrain', label: 'Terreno: material padrão (Standard)' },
-                        { key: 'showColliders', label: 'Mostrar colisores' },
-                        { key: 'showStationColliders', label: 'Mostrar colisores da estação' },
-                      ] as Array<{ key: keyof DiagnosticFlags; label: string }>
-                    ).map((item) => {
-                      const active = diagnostics[item.key];
-                      return (
-                        <button
-                          key={item.key}
-                          type="button"
-                          role="switch"
-                          aria-checked={active}
-                          onClick={() => onToggleDiagnostic(item.key)}
-                          className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md border transition-colors whitespace-nowrap cursor-pointer flex items-center gap-2 ${
-                            active
-                              ? 'bg-amber-500/20 text-amber-300 border-amber-400/50'
-                              : 'bg-slate-800/90 text-slate-300 border-white/10 hover:border-white/25'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block w-2 h-2 rounded-full ${
-                              active ? 'bg-amber-400' : 'bg-slate-500'
-                            }`}
-                          />
-                          <span>{item.label}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] font-medium text-slate-400">
-                      Testes rápidos (economia e nave):
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onDebugAddCredits}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/35 transition-colors cursor-pointer"
-                    >
-                      +100 créditos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onDebugAddCredits500}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-violet-500/15 hover:bg-violet-500/25 text-violet-200 border-violet-400/35 transition-colors cursor-pointer"
-                    >
-                      +500 créditos
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onDebugFillInventory}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border-sky-400/35 transition-colors cursor-pointer"
-                    >
-                      Encher inventário
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onDebugDamageHull}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border-rose-400/35 transition-colors cursor-pointer"
-                    >
-                      Dano de 30 no casco
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onDebugCompleteActiveMission}
-                      className="px-2.5 py-1 text-[11px] font-medium rounded-md border bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border-emerald-400/35 transition-colors cursor-pointer"
-                    >
-                      Completar missão ativa
-                    </button>
-                  </div>
-                  <div className="mt-2.5 pt-2 border-t border-white/10 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] font-medium text-slate-400 mr-1">
-                      Colisores da estação:
-                    </span>
-                    <button
-                      type="button"
-                      onClick={onAuditStationColliders}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-400/45 transition-colors cursor-pointer"
-                    >
-                      Auditar colisores da estação
-                    </button>
-                    <button
-                      type="button"
-                      onClick={onScanStationLightLeaks}
-                      className="px-2.5 py-1 text-[11px] font-semibold rounded-md border bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 border-rose-400/45 transition-colors cursor-pointer"
-                    >
-                      Procurar vazamentos de luz
-                    </button>
-                    {(
-                      [
-                        { spot: 'arm0-tip', label: 'Ponta braço 0' },
-                        { spot: 'solar-wing', label: 'Asa solar' },
-                        { spot: 'crown', label: 'Coroa' },
-                        { spot: 'under-pad2', label: 'Debaixo plat. 2' },
-                        { spot: 'arm1-corridor', label: 'Corredor braço 1' },
-                      ] as Array<{ spot: StationTestSpot; label: string }>
-                    ).map((item) => (
-                      <button
-                        key={item.spot}
-                        type="button"
-                        disabled={benchmarkActive}
-                        onClick={() => onTeleportStationTestSpot(item.spot)}
-                        className="px-2 py-1 text-[11px] font-medium rounded-md border bg-slate-800/90 hover:bg-slate-700/80 text-slate-200 border-white/15 disabled:opacity-40 transition-colors cursor-pointer"
-                      >
-                        {item.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
+              <DockPlanetTab
+                config={config}
+                diagnostics={diagnostics}
+                activeSliderId={activeSliderId}
+                isDraggingAny={isDraggingAny}
+                benchmarkActive={benchmarkActive}
+                debugEnabled={debugEnabled}
+                onDebugLoadError={onDebugLoadError}
+                LazyDiagnosticsPanel={LazyDiagnosticsPanel}
+                onActiveSliderChange={onActiveSliderChange}
+                onUpdateConfig={onUpdateConfig}
+                onToggleDiagnostic={onToggleDiagnostic}
+                onStartBenchmark={onStartBenchmark}
+                onStartDescentBenchmark={onStartDescentBenchmark}
+                onDebugAddCredits={onDebugAddCredits}
+                onDebugAddCredits500={onDebugAddCredits500}
+                onDebugFillInventory={onDebugFillInventory}
+                onDebugDamageHull={onDebugDamageHull}
+                onDebugCompleteActiveMission={onDebugCompleteActiveMission}
+                onTeleportNearestPoi={onTeleportNearestPoi}
+                onTeleportToStationPlatform1={onTeleportToStationPlatform1}
+                onTeleportToStationConcourse={onTeleportToStationConcourse}
+                onTeleportStationTestSpot={onTeleportStationTestSpot}
+                onAuditStationColliders={onAuditStationColliders}
+                onScanStationLightLeaks={onScanStationLightLeaks}
+              />
             )}
 
             {activeTab === 'backdrop' && (
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 sm:gap-4">
-                <SliderRow
-                  id="starCount"
-                  label="Estrelas"
-                  value={config.backdrop.starCount}
-                  min={200}
-                  max={4500}
-                  step={200}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      backdrop: { ...prev.backdrop, starCount: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="maxStarSize"
-                  label="Tam. Estrela"
-                  value={config.backdrop.maxStarSize}
-                  min={2}
-                  max={8}
-                  step={0.5}
-                  decimals={1}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      backdrop: { ...prev.backdrop, maxStarSize: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="nebulaOpacity"
-                  label="Nebulosa"
-                  value={config.backdrop.nebulaOpacity}
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  decimals={2}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      backdrop: { ...prev.backdrop, nebulaOpacity: v },
-                    }))
-                  }
-                />
-                <SliderRow
-                  id="indicatorMargin"
-                  label="Margem Seta"
-                  value={config.backdrop.indicatorMargin}
-                  min={0.04}
-                  max={0.22}
-                  step={0.01}
-                  decimals={2}
-                  activeSliderId={activeSliderId}
-                  onStartDrag={onActiveSliderChange}
-                  onChange={(v) =>
-                    onUpdateConfig((prev) => ({
-                      ...prev,
-                      backdrop: { ...prev.backdrop, indicatorMargin: v },
-                    }))
-                  }
-                />
-              </div>
+              <DockBackdropTab
+                config={config}
+                activeSliderId={activeSliderId}
+                onActiveSliderChange={onActiveSliderChange}
+                onUpdateConfig={onUpdateConfig}
+              />
             )}
 
             {activeTab === 'camera' && (
-              <div className="flex flex-col gap-3">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {cameraModes.map((mode) => (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig((prev) => ({
-                            ...prev,
-                            cameraMode: mode.id,
-                          }))
-                        }
-                        className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          config.cameraMode === mode.id
-                            ? 'bg-amber-500 text-slate-950 border-amber-400 font-semibold'
-                            : 'bg-slate-800/90 text-slate-200 border-white/10 hover:border-white/25'
-                        }`}
-                      >
-                        {mode.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-[11px] text-slate-400">Astronauta:</span>
-                    {(
-                      [
-                        { id: 'third', label: '3ª Pessoa (NMS)' },
-                        { id: 'first', label: '1ª Pessoa' },
-                      ] as Array<{ id: CharacterCameraMode; label: string }>
-                    ).map((mode) => (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() =>
-                          onUpdateConfig((prev) => ({
-                            ...prev,
-                            characterCamera: mode.id,
-                          }))
-                        }
-                        className={`px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          config.characterCamera === mode.id
-                            ? 'bg-sky-500 text-slate-950 border-sky-300 font-semibold'
-                            : 'bg-slate-800/90 text-slate-200 border-white/10 hover:border-white/25'
-                        }`}
-                      >
-                        {mode.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                <p className="text-xs text-slate-400">
-                  {config.cameraMode === 'orbit'
-                    ? 'Arraste para girar a câmera e use pinça/scroll para zoom.'
-                    : 'Nave: W/S/A/D/E/C · Espaço Turbo · Q Sonar · T Alvo · L Pousar/Decolar · Astronauta: Arraste p/ olhar · WASD · Q Sonar · X Jetpack · Z Inercial · V 1ª/3ª Pessoa.'}
-                </p>
-              </div>
+              <DockCameraTab
+                config={config}
+                cameraModes={cameraModes}
+                onUpdateConfig={onUpdateConfig}
+              />
             )}
           </div>
 
-          {/* Footer: Qualidade automática + Mostrar FPS switches + performance telemetry */}
-          <div
-            className={`mt-3 pt-2.5 border-t border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs transition-opacity duration-150 ${
-              isDraggingAny ? 'opacity-15 pointer-events-none' : 'opacity-100'
-            }`}
-          >
-            <div className="flex flex-wrap items-center gap-4">
-              <button
-                type="button"
-                role="switch"
-                aria-checked={autoQuality}
-                onClick={onToggleAutoQuality}
-                className="flex items-center gap-2 text-slate-200 hover:text-white cursor-pointer"
-              >
-                <span
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                    autoQuality
-                      ? 'bg-emerald-500/85 border-emerald-300/70'
-                      : 'bg-slate-800 border-white/15'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      autoQuality ? 'translate-x-4' : 'translate-x-0.5'
-                    }`}
-                  />
-                </span>
-                <span className="font-medium">Qualidade automática</span>
-              </button>
-
-              <button
-                type="button"
-                role="switch"
-                aria-checked={config.showFps}
-                onClick={() =>
-                  onUpdateConfig((prev) => ({
-                    ...prev,
-                    showFps: !prev.showFps,
-                  }))
-                }
-                className="flex items-center gap-2 text-slate-200 hover:text-white cursor-pointer"
-              >
-                <span
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                    config.showFps
-                      ? 'bg-sky-500/85 border-sky-300/70'
-                      : 'bg-slate-800 border-white/15'
-                  }`}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
-                      config.showFps ? 'translate-x-4' : 'translate-x-0.5'
-                    }`}
-                  />
-                </span>
-                <span className="font-medium">Mostrar FPS</span>
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono-tabular text-[11px] text-slate-300">
-              <span className="text-slate-400">
-                Flora:{' '}
-                <strong className="text-slate-200 font-medium">
-                  FPS {fps} · pior {worstFps} · CPU {cpuFrameMs.toFixed(1)} ms · {floraGroups} grupos · {floraInstances} inst · {renderCalls} draws (terreno {terrainDraws} · flora {floraDraws} · outros {otherDraws})
-                </strong>
-              </span>
-              <span className="text-slate-400">
-                outros:{' '}
-                <strong className="text-slate-200 font-medium">
-                  nave {otherBreakdown.nave} · alvo {otherBreakdown.alvo} · fundo {otherBreakdown.fundo} · atm/lua {otherBreakdown.atmLua} · fx {otherBreakdown.fx}
-                </strong>
-              </span>
-              <span className="text-slate-400">
-                estação:{' '}
-                <strong className="text-slate-200 font-medium">
-                  OBB {stationColliderStats.obb} · Cil {stationColliderStats.cyl} · Esf {stationColliderStats.sphere} · testes {stationColliderStats.shipTests}/{stationColliderStats.charTests} · {stationColliderStats.avgMs.toFixed(2)} ms (pior {stationColliderStats.worstMs.toFixed(2)})
-                </strong>
-              </span>
-              <span>
-                Qualidade:{' '}
-                <strong className="text-sky-300 font-medium">{qualityLevel}</strong>
-              </span>
-            </div>
-          </div>
+          <DockFooter
+            config={config}
+            autoQuality={autoQuality}
+            qualityLevel={qualityLevel}
+            fps={fps}
+            worstFps={worstFps}
+            cpuFrameMs={cpuFrameMs}
+            floraGroups={floraGroups}
+            floraInstances={floraInstances}
+            renderCalls={renderCalls}
+            terrainDraws={terrainDraws}
+            floraDraws={floraDraws}
+            otherDraws={otherDraws}
+            otherBreakdown={otherBreakdown}
+            stationColliderStats={stationColliderStats}
+            isDraggingAny={isDraggingAny}
+            debugEnabled={debugEnabled}
+            onDebugLoadError={onDebugLoadError}
+            LazyDebugTelemetryReadout={LazyDebugTelemetryReadout}
+            onToggleAutoQuality={onToggleAutoQuality}
+            onUpdateConfig={onUpdateConfig}
+          />
         </section>
       </div>
     );

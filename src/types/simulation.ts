@@ -90,6 +90,11 @@ export interface FloraParams {
   density: number;  // default 1 (0..1.5)
 }
 
+export interface AudioParams {
+  thrusterVolume: number; // 0..1.5 (default 1.0)
+  jetpackVolume: number;  // 0..1.5 (default 1.0)
+}
+
 export interface DiagnosticFlags {
   simpleTerrain: boolean;
   noAtmosphere: boolean;
@@ -280,6 +285,7 @@ export interface SimulationConfig {
   planet: PlanetParams;
   backdrop: BackdropParams;
   flora: FloraParams;
+  audio: AudioParams;
   cameraMode: CameraMode;
   characterCamera: CharacterCameraMode;
   showFps: boolean;
@@ -432,6 +438,10 @@ export const DEFAULT_CONFIG: SimulationConfig = {
   flora: {
     enabled: true,
     density: 1,
+  },
+  audio: {
+    thrusterVolume: 1,
+    jetpackVolume: 1,
   },
   cameraMode: 'chase',
   characterCamera: 'third',

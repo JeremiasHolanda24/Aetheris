@@ -1,6 +1,20 @@
 const LASER_AUDIO_URL = `${import.meta.env.BASE_URL}assets/audio/Spaceship_laser_cann__3-1795449680461_a36c0711.mp3`;
 const ATMOSPHERE_ENTRY_AUDIO_URL = `${import.meta.env.BASE_URL}assets/audio/Spaceship_entering_p__3-1795449171341_080b202b.mp3`;
 
+// Propulsores da nave e jetpack (valores agrupados para ajuste fino)
+const THRUSTER_NOISE_SCALE = 1.33;          // antes: 0.95 (original: 1.9)
+const THRUSTER_SUB_SHIP = 0.32;             // antes: 0.22 (original: 0.42)
+const THRUSTER_SUB_JETPACK = 0.16;          // antes: 0.10 (original: 0.22)
+const THRUSTER_SHIP_BASE_GAIN = 0.0225;     // antes: 0.015 (original: 0.03)
+const THRUSTER_SHIP_THRUST_GAIN = 0.0825;   // antes: 0.055 (original: 0.11)
+const THRUSTER_SHIP_BOOST_GAIN = 0.045;     // antes: 0.03 (original: 0.06)
+const THRUSTER_SHIP_MAX_GAIN = 0.15;        // antes: 0.10 (original: 0.20)
+const THRUSTER_JETPACK_BASE_GAIN = 0.018;   // antes: 0.0115 (original: 0.025)
+const THRUSTER_JETPACK_THRUST_GAIN = 0.064; // antes: 0.04125 (original: 0.09)
+const THRUSTER_JETPACK_MAX_GAIN = 0.085;    // antes: 0.055 (original: 0.12)
+const THRUSTER_Q_SHIP = 1.4;                // antes: 1.0 (original: 1.8)
+const THRUSTER_Q_JETPACK = 1.6;             // antes: 1.2 (original: 2.2)
+
 /**
  * Low-latency Web Audio engine for Starfighter laser cannon bursts
  * and continuous planetary atmosphere re-entry soundscapes.
@@ -26,6 +40,11 @@ export class SoundEngine {
   private thrusterNoiseBuffer: AudioBuffer | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private lastLaserTime = 0;
+  private thrusterVolume = 1.0;
+  private jetpackVolume = 1.0;
+  private lastThrustPower = 0;
+  private lastIsBoosting = false;
+  private lastIsJetpack = false;
   private muted = false;
   private paused = false;
   private disposed = false;
@@ -95,6 +114,56 @@ export class SoundEngine {
     }
   }
 
+  public setThrusterVolume(value: number): void {
+    const clamped = Number.isFinite(value) ? Math.max(0, Math.min(1.5, value)) : 1.0;
+    this.thrusterVolume = clamped;
+    if (this.ctx && this.thrusterGain && !this.lastIsJetpack) {
+      const targetVol = this.computeThrusterTargetGain(
+        this.lastThrustPower,
+        this.lastIsBoosting,
+        false,
+      );
+      this.thrusterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  public setJetpackVolume(value: number): void {
+    const clamped = Number.isFinite(value) ? Math.max(0, Math.min(1.5, value)) : 1.0;
+    this.jetpackVolume = clamped;
+    if (this.ctx && this.thrusterGain && this.lastIsJetpack) {
+      const targetVol = this.computeThrusterTargetGain(
+        this.lastThrustPower,
+        false,
+        true,
+      );
+      this.thrusterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.04);
+    }
+  }
+
+  private computeThrusterTargetGain(
+    thrustPower: number,
+    isBoosting: boolean,
+    isJetpack: boolean,
+  ): number {
+    const p = Math.max(0, Math.min(1, thrustPower));
+    const volScale = isJetpack ? this.jetpackVolume : this.thrusterVolume;
+    if (this.muted || this.paused || p <= 0.02 || volScale <= 0) {
+      return 0;
+    }
+    const raw = isJetpack
+      ? Math.min(
+          THRUSTER_JETPACK_MAX_GAIN,
+          THRUSTER_JETPACK_BASE_GAIN + p * THRUSTER_JETPACK_THRUST_GAIN,
+        )
+      : Math.min(
+          THRUSTER_SHIP_MAX_GAIN,
+          THRUSTER_SHIP_BASE_GAIN +
+            p * THRUSTER_SHIP_THRUST_GAIN +
+            (isBoosting ? THRUSTER_SHIP_BOOST_GAIN : 0),
+        );
+    return raw * volScale;
+  }
+
   private async loadBuffers(): Promise<void> {
     if (!this.ctx || this.disposed) return;
 
@@ -146,7 +215,10 @@ export class SoundEngine {
       b0 = 0.997 * b0 + white * 0.029;
       b1 = 0.985 * b1 + white * 0.032;
       b2 = 0.950 * b2 + white * 0.048;
-      data[i] = Math.max(-1, Math.min(1, (b0 + b1 + b2 + white * 0.08) * 1.9));
+      data[i] = Math.max(
+        -1,
+        Math.min(1, (b0 + b1 + b2 + white * 0.08) * THRUSTER_NOISE_SCALE),
+      );
     }
     this.thrusterNoiseBuffer = buffer;
     return buffer;
@@ -718,7 +790,12 @@ export class SoundEngine {
 
     const now = this.ctx.currentTime;
     const p = Math.max(0, Math.min(1, thrustPower));
-    const active = !this.muted && !this.paused && p > 0.02;
+    this.lastThrustPower = p;
+    this.lastIsBoosting = isBoosting;
+    this.lastIsJetpack = isJetpack;
+
+    const targetVol = this.computeThrusterTargetGain(p, isBoosting, isJetpack);
+    const active = targetVol > 0;
 
     if (active && !this.thrusterGain) {
       const noiseSrc = this.ctx.createBufferSource();
@@ -728,17 +805,21 @@ export class SoundEngine {
       const filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
       filter.frequency.setValueAtTime(isJetpack ? 520 : 280, now);
-      filter.Q.value = isJetpack ? 2.2 : 1.8;
+      filter.Q.value = isJetpack ? THRUSTER_Q_JETPACK : THRUSTER_Q_SHIP;
 
       const osc = this.ctx.createOscillator();
       osc.type = 'triangle';
       osc.frequency.setValueAtTime(isJetpack ? 110 : 54, now);
 
       const subGain = this.ctx.createGain();
-      subGain.gain.setValueAtTime(isJetpack ? 0.22 : 0.42, now);
+      subGain.gain.setValueAtTime(
+        isJetpack ? THRUSTER_SUB_JETPACK : THRUSTER_SUB_SHIP,
+        now,
+      );
 
       const master = this.ctx.createGain();
-      master.gain.setValueAtTime(0.001, now);
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.setTargetAtTime(targetVol, now, 0.07);
 
       noiseSrc.connect(filter);
       filter.connect(master);
@@ -762,11 +843,6 @@ export class SoundEngine {
       this.thrusterOsc &&
       this.thrusterSubGain
     ) {
-      const targetVol = active
-        ? isJetpack
-          ? Math.min(0.12, 0.025 + p * 0.09)
-          : Math.min(0.20, 0.03 + p * 0.11 + (isBoosting ? 0.06 : 0))
-        : 0;
       const targetCut = isJetpack
         ? 480 + p * 720
         : 260 + p * 540 + (isBoosting ? 380 : 0);
@@ -776,9 +852,17 @@ export class SoundEngine {
 
       this.thrusterGain.gain.setTargetAtTime(targetVol, now, active ? 0.07 : 0.12);
       this.thrusterFilter.frequency.setTargetAtTime(targetCut, now, 0.08);
-      this.thrusterFilter.Q.setTargetAtTime(isJetpack ? 2.2 : 1.8, now, 0.08);
+      this.thrusterFilter.Q.setTargetAtTime(
+        isJetpack ? THRUSTER_Q_JETPACK : THRUSTER_Q_SHIP,
+        now,
+        0.08,
+      );
       this.thrusterOsc.frequency.setTargetAtTime(targetOsc, now, 0.08);
-      this.thrusterSubGain.gain.setTargetAtTime(isJetpack ? 0.22 : 0.42, now, 0.08);
+      this.thrusterSubGain.gain.setTargetAtTime(
+        isJetpack ? THRUSTER_SUB_JETPACK : THRUSTER_SUB_SHIP,
+        now,
+        0.08,
+      );
 
       if (!active && this.thrusterGain.gain.value < 0.004) {
         this.stopThrusterNodes();

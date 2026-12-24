@@ -1,7 +1,22 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { isDebugEnabled } from '../debugMode';
 import {
-  BenchmarkProgress,
+  computeSunDir as computePureSunDir,
+  computeSunPhaseOffset,
+} from './dayCycle';
+import {
+  AUTOPILOT_INPUTS,
+  BENCHMARK_STEP_DURATION,
+  BENCHMARK_STEPS,
+  BENCHMARK_WARMUP,
+  DESCENT_BENCHMARK_STEPS,
+  DESCENT_GROUND_HOVER_SECONDS,
+  DESCENT_ORBIT_WAIT_SECONDS,
+  FlightEngineCallbacks,
+  IDLE_FLIGHT_INPUTS,
+} from './flightEngineTypes';
+import {
   BenchmarkStepResult,
   CameraMode,
   CharacterCameraMode,
@@ -10,7 +25,6 @@ import {
   DescentBenchmarkRun,
   DescentBenchmarkSample,
   DescentBenchmarkSummary,
-  DescentRunKey,
   DiagnosticFlags,
   HorizonHudState,
   LandingState,
@@ -35,10 +49,8 @@ import { BiomeSample, getBiomeName, sampleBiome } from './biomes';
 import { CameraRig } from './CameraRig';
 import { CharacterController } from './CharacterController';
 import {
-  CRYSTAL_FUEL_REFILL,
   FLORA_COLLECT_DURATION_SEC,
   FLORA_INTERACT_RADIUS,
-  generateMissionOffers,
   getCollectorRadiusBonus,
   getSonarRange,
   LOUNGE_TIPS,
@@ -46,16 +58,34 @@ import {
   POI_INTERACT_RADIUS,
   REPUTATION_TITLES,
   ResourceId,
-  RESOURCES,
-  SCRAP_HULL_REPAIR,
   SONAR_COOLDOWN_SEC,
   SONAR_FADE_SEC,
   SONAR_MAX_MARKERS,
   SONAR_REVEAL_SEC,
   StationMission,
-  UPGRADE_DEFS,
   UpgradeId,
 } from './economy';
+import {
+  abandonMissionAction,
+  acceptMissionAction,
+  buyRefuelServiceAction,
+  buyRepairServiceAction,
+  buyUpgradeAction,
+  debugAddCreditsAction,
+  debugCompleteActiveMissionAction,
+  debugDamageHullAction,
+  debugFillInventoryAction,
+  EconomyActionsContext,
+  getMissionOffersAction,
+  repairHullWithScrapAction,
+  resetNewGameAction,
+  sellAllResourcesAction,
+  sellAllResourcesAtStationAction,
+  sellResourceAction,
+  sellResourceAtStationAction,
+  turnInMissionAction,
+  useCrystalForFuelAction,
+} from './EngineEconomyActions';
 import { FlightPhysics } from './FlightPhysics';
 import { FloraHarvestQuery, FloraManager, TreeCollider } from './FloraManager';
 import {
@@ -95,7 +125,12 @@ import {
 import { getPlanetTerrainHeight } from './terrainMath';
 import { WeaponsSystem } from './WeaponsSystem';
 
-export type { SavedGameSummary, StationTestSpot, VirtualInputs };
+export type {
+  FlightEngineCallbacks,
+  SavedGameSummary,
+  StationTestSpot,
+  VirtualInputs,
+};
 
 // Pre-allocated math helpers outside render loop (Zero GC)
 const _shipForward = new THREE.Vector3();
@@ -164,300 +199,7 @@ const _wreckSmokeSources = {
   ids: _wreckSmokeIds,
 };
 
-const DAY_CYCLE_SECONDS = 180;
-const SUN_ORBIT_TILT = 0.36;
-const BENCHMARK_STEP_DURATION = 8.0;
-const BENCHMARK_WARMUP = 2.0;
 
-interface BenchmarkStepDef {
-  key: string;
-  label: string;
-  bannerLabel: string;
-  flags: DiagnosticFlags;
-}
-
-const BENCHMARK_STEPS: BenchmarkStepDef[] = [
-  {
-    key: 'base1',
-    label: 'Base (1)',
-    bannerLabel: 'Base',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-  {
-    key: 'simpleTerrain',
-    label: 'Terreno simples',
-    bannerLabel: 'Terreno simples',
-    flags: { ...DEFAULT_DIAGNOSTICS, simpleTerrain: true },
-  },
-  {
-    key: 'noAtmosphere',
-    label: 'Sem atmosfera',
-    bannerLabel: 'Sem atmosfera',
-    flags: { ...DEFAULT_DIAGNOSTICS, noAtmosphere: true },
-  },
-  {
-    key: 'noSpaceBackdrop',
-    label: 'Sem estrelas e nebulosa',
-    bannerLabel: 'Sem estrelas',
-    flags: { ...DEFAULT_DIAGNOSTICS, noSpaceBackdrop: true },
-  },
-  {
-    key: 'noFlora',
-    label: 'Sem flora',
-    bannerLabel: 'Sem flora',
-    flags: { ...DEFAULT_DIAGNOSTICS, noFlora: true },
-  },
-  {
-    key: 'hideShip',
-    label: 'Esconder nave',
-    bannerLabel: 'Esconder nave',
-    flags: { ...DEFAULT_DIAGNOSTICS, hideShip: true },
-  },
-  {
-    key: 'hideCharacter',
-    label: 'Esconder personagem',
-    bannerLabel: 'Esconder personagem',
-    flags: { ...DEFAULT_DIAGNOSTICS, hideCharacter: true },
-  },
-  {
-    key: 'halfResolution',
-    label: 'Resolução 0.5x',
-    bannerLabel: 'Resolução 0.5x',
-    flags: { ...DEFAULT_DIAGNOSTICS, halfResolution: true },
-  },
-  {
-    key: 'noProceduralGrass',
-    label: 'Sem grama procedural',
-    bannerLabel: 'Sem grama',
-    flags: { ...DEFAULT_DIAGNOSTICS, noProceduralGrass: true },
-  },
-  {
-    key: 'noContours',
-    label: 'Sem contornos',
-    bannerLabel: 'Sem contornos',
-    flags: { ...DEFAULT_DIAGNOSTICS, noContours: true },
-  },
-  {
-    key: 'noPixelBiomeBlend',
-    label: 'Sem mistura de bioma por pixel',
-    bannerLabel: 'Sem mistura bioma',
-    flags: { ...DEFAULT_DIAGNOSTICS, noPixelBiomeBlend: true },
-  },
-  {
-    key: 'noReceiveShadow',
-    label: 'Sem receber sombra',
-    bannerLabel: 'Sem sombra terreno',
-    flags: { ...DEFAULT_DIAGNOSTICS, noReceiveShadow: true },
-  },
-  {
-    key: 'noNoiseDetail',
-    label: 'Sem detalhe de ruído',
-    bannerLabel: 'Sem ruído',
-    flags: { ...DEFAULT_DIAGNOSTICS, noNoiseDetail: true },
-  },
-  {
-    key: 'terrainNoTexture',
-    label: 'Terreno sem textura',
-    bannerLabel: 'Sem textura terreno',
-    flags: { ...DEFAULT_DIAGNOSTICS, terrainNoTexture: true },
-  },
-  {
-    key: 'terrainNoLighting',
-    label: 'Terreno sem luz/normal',
-    bannerLabel: 'Sem luz terreno',
-    flags: { ...DEFAULT_DIAGNOSTICS, terrainNoLighting: true },
-  },
-  {
-    key: 'terrainNoSkyAtmo',
-    label: 'Terreno sem sombra do ceu/atmosfera',
-    bannerLabel: 'Sem ceu/atmo terreno',
-    flags: { ...DEFAULT_DIAGNOSTICS, terrainNoSkyAtmo: true },
-  },
-  {
-    key: 'terrainFewerPatches',
-    label: 'Terreno com menos patches',
-    bannerLabel: 'Menos patches',
-    flags: { ...DEFAULT_DIAGNOSTICS, terrainFewerPatches: true },
-  },
-  {
-    key: 'noPois',
-    label: 'Sem POIs',
-    bannerLabel: 'Sem POIs',
-    flags: { ...DEFAULT_DIAGNOSTICS, noPois: true },
-  },
-  {
-    key: 'noPoiEffects',
-    label: 'Sem fumaça/efeitos de POI',
-    bannerLabel: 'Sem fumaça POI',
-    flags: { ...DEFAULT_DIAGNOSTICS, noPoiEffects: true },
-  },
-  {
-    key: 'noFuelHullBars',
-    label: 'Sem barras de combustível e casco',
-    bannerLabel: 'Sem barras comb/casco',
-    flags: { ...DEFAULT_DIAGNOSTICS, noFuelHullBars: true },
-  },
-  {
-    key: 'noAutosave',
-    label: 'Sem salvar progresso',
-    bannerLabel: 'Sem autosave',
-    flags: { ...DEFAULT_DIAGNOSTICS, noAutosave: true },
-  },
-  {
-    key: 'base2',
-    label: 'Base (23)',
-    bannerLabel: 'Base',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-];
-
-const IDLE_FLIGHT_INPUTS: FlightInputSample = {
-  turn: 0,
-  pitch: 0,
-  thrust: 0,
-  isThrusting: false,
-  isBoosting: false,
-  wantsFire: false,
-};
-
-const AUTOPILOT_INPUTS: FlightInputSample = {
-  turn: 0,
-  pitch: 0,
-  thrust: 1,
-  isThrusting: true,
-  isBoosting: true,
-  wantsFire: false,
-};
-
-const DESCENT_ORBIT_WAIT_SECONDS = 2.0;
-const DESCENT_GROUND_HOVER_SECONDS = 5.0;
-
-interface DescentStepDef {
-  key: 'warmup' | DescentRunKey;
-  label: string;
-  bannerLabel: string;
-  flags: DiagnosticFlags;
-  isWarmup?: boolean;
-}
-
-const DESCENT_BENCHMARK_STEPS: DescentStepDef[] = [
-  {
-    key: 'warmup',
-    label: 'Aquecimento (descartado)',
-    bannerLabel: 'Aquecimento',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-    isWarmup: true,
-  },
-  {
-    key: 'default',
-    label: 'a) Padrão (qualidade pausada)',
-    bannerLabel: 'a) Padrão',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-  {
-    key: 'autoQuality',
-    label: 'b) Qualidade automática ativa',
-    bannerLabel: 'b) Qualidade auto',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-  {
-    key: 'halfResolution',
-    label: 'c) Resolução 0.5x (pausada)',
-    bannerLabel: 'c) Resolução 0.5x',
-    flags: { ...DEFAULT_DIAGNOSTICS, halfResolution: true },
-  },
-  {
-    key: 'noShadows',
-    label: 'd) Sem sombras (pausada)',
-    bannerLabel: 'd) Sem sombras',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-  {
-    key: 'qualityLevel3',
-    label: 'e) Qualidade nível 3 (pausada)',
-    bannerLabel: 'e) Nível 3',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-  {
-    key: 'noAtmosphere',
-    label: 'f) Sem atmosfera (nível 3)',
-    bannerLabel: 'f) Sem atmosfera',
-    flags: { ...DEFAULT_DIAGNOSTICS, noAtmosphere: true },
-  },
-  {
-    key: 'noFlora',
-    label: 'g) Sem flora (nível 3)',
-    bannerLabel: 'g) Sem flora',
-    flags: { ...DEFAULT_DIAGNOSTICS, noFlora: true },
-  },
-  {
-    key: 'hideShipAll',
-    label: 'h) Esconder nave + FX (nível 3)',
-    bannerLabel: 'h) Esconder nave',
-    flags: { ...DEFAULT_DIAGNOSTICS, hideShip: true },
-  },
-  {
-    key: 'descentScale',
-    label: 'i) Padrão (descentScale ativo)',
-    bannerLabel: 'i) descentScale',
-    flags: { ...DEFAULT_DIAGNOSTICS },
-  },
-];
-
-export interface FlightEngineCallbacks {
-  onTelemetry: (snapshot: TelemetrySnapshot) => void;
-  onFastTelemetry?: (
-    speed: number,
-    altitude: number,
-    inSpace: boolean,
-    atmospherePct: number,
-    isBoosting: boolean,
-    turboCharge: number,
-    turboExhausted: boolean,
-    fps: number,
-    playerMode: PlayerMode,
-  ) => void;
-  onFuelHullFrame?: (
-    fuel: number,
-    maxFuel: number,
-    hull: number,
-    maxHull: number,
-    reserveMode: boolean,
-  ) => void;
-  onCharacterCameraChange?: (mode: CharacterCameraMode) => void;
-  onIndicatorFrame?: (indicator: OffScreenIndicatorState) => void;
-  onShipIndicatorFrame?: (indicator: OffScreenIndicatorState) => void;
-  onStationIndicatorFrame?: (indicator: StationIndicatorState) => void;
-  onMissionMarkerFrame?: (
-    marker: OffScreenIndicatorState & { label: string },
-  ) => void;
-  onStationPromptFrame?: (prompt: StationInteractPrompt) => void;
-  onOpenStoreRequested?: (
-    initialTab: 'sell' | 'upgrades' | 'dispatch' | 'services',
-  ) => void;
-  onSonarMarkersFrame?: (
-    markers: readonly PoiHudMarkerState[],
-    alpha: number,
-  ) => void;
-  onSonarHudFrame?: (sonar: SonarHudState) => void;
-  onCollectHudFrame?: (state: CollectHudState) => void;
-  onHudToast?: (toast: {
-    text: string;
-    tone: 'info' | 'warn' | 'danger' | 'success';
-    durationMs?: number;
-    icon?: 'sonar';
-  }) => void;
-  onHorizonFrame?: (horizon: HorizonHudState) => void;
-  onReentryFrame?: (intensity: number, hideGlow: boolean) => void;
-  onWaypointCaptured: (count: number) => void;
-  onHitmarker?: (kind: 'beacon' | 'terrain') => void;
-  onContextLostChange: (lost: boolean) => void;
-  onBenchmarkProgress?: (progress: BenchmarkProgress | null) => void;
-  onBenchmarkComplete?: (results: BenchmarkStepResult[]) => void;
-  onDescentBenchmarkComplete?: (results: DescentBenchmarkRun[]) => void;
-  onDescentBenchmarkError?: (message: string) => void;
-  onDiagnosticsRestored?: (flags: DiagnosticFlags) => void;
-}
 
 function detectSoftwareGl(): boolean {
   try {
@@ -511,17 +253,21 @@ export class FlightEngine {
   private floraDensityRatio = 1.0;
   private floraViewRatio = 1.0;
 
-  // Debug collider wireframe helpers (only visible when diagnostics.showColliders is enabled)
+  // Debug mode gate (cheap boolean checked by main loop; off by default in production)
+  private debugEnabled: boolean = isDebugEnabled();
+  private debugCollidersBuilt = false;
+
+  // Debug collider wireframe helpers (lazily built only when debug mode is enabled)
   private readonly shipCollidersDebugGroup = new THREE.Group();
   private readonly shipGearDebugLines: THREE.LineSegments[] = [];
   private readonly treeCollidersDebugGroup = new THREE.Group();
   private readonly treeColliderPool: THREE.LineSegments[] = [];
   private readonly debugTrees: TreeCollider[] = [];
-  private readonly debugBoxEdgesGeo: THREE.EdgesGeometry;
-  private readonly debugTreeWireGeo: THREE.WireframeGeometry;
-  private readonly debugShipMat: THREE.LineBasicMaterial;
-  private readonly debugGearMat: THREE.LineBasicMaterial;
-  private readonly debugTreeMat: THREE.LineBasicMaterial;
+  private debugBoxEdgesGeo: THREE.EdgesGeometry | null = null;
+  private debugTreeWireGeo: THREE.WireframeGeometry | null = null;
+  private debugShipMat: THREE.LineBasicMaterial | null = null;
+  private debugGearMat: THREE.LineBasicMaterial | null = null;
+  private debugTreeMat: THREE.LineBasicMaterial | null = null;
 
   // Mission & input state
   private playerMode: PlayerMode = 'ship';
@@ -826,6 +572,7 @@ export class FlightEngine {
     worstMs: 0,
   };
   private readonly landingHooks: LandingHooks;
+  private readonly economyCtx: EconomyActionsContext;
   private prevLandingState: LandingState = 'flying';
 
   private boundOnResize: () => void;
@@ -982,58 +729,9 @@ export class FlightEngine {
       this.config.planet,
     );
 
-    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
-    this.debugBoxEdgesGeo = new THREE.EdgesGeometry(unitBoxGeo);
-    unitBoxGeo.dispose();
-
-    const unitTreeCylGeo = new THREE.CylinderGeometry(0.72, 0.72, 1, 10, 1, true);
-    this.debugTreeWireGeo = new THREE.WireframeGeometry(unitTreeCylGeo);
-    unitTreeCylGeo.dispose();
-
-    this.debugShipMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
-    this.debugGearMat = new THREE.LineBasicMaterial({ color: 0xfbbf24 });
-    this.debugTreeMat = new THREE.LineBasicMaterial({ color: 0x4ade80 });
-
-    this.shipCollidersDebugGroup.visible = false;
-    this.shipCollidersDebugGroup.userData.perfTag = 'fx';
-    for (let i = 0; i < this.shipModel.colliders.length; i++) {
-      const col = this.shipModel.colliders[i];
-      const line = new THREE.LineSegments(
-        this.debugBoxEdgesGeo,
-        col.requiresGear ? this.debugGearMat : this.debugShipMat,
-      );
-      line.position.set(
-        (col.min.x + col.max.x) * 0.5,
-        (col.min.y + col.max.y) * 0.5,
-        (col.min.z + col.max.z) * 0.5,
-      );
-      line.scale.set(
-        col.max.x - col.min.x,
-        col.max.y - col.min.y,
-        col.max.z - col.min.z,
-      );
-      line.userData.perfTag = 'fx';
-      this.shipCollidersDebugGroup.add(line);
-      if (col.requiresGear) {
-        this.shipGearDebugLines.push(line);
-      }
+    if (this.debugEnabled) {
+      this.ensureColliderDebugObjects();
     }
-    this.physics.shipRoot.add(this.shipCollidersDebugGroup);
-
-    this.treeCollidersDebugGroup.visible = false;
-    this.treeCollidersDebugGroup.userData.perfTag = 'fx';
-    for (let i = 0; i < 64; i++) {
-      const line = new THREE.LineSegments(
-        this.debugTreeWireGeo,
-        this.debugTreeMat,
-      );
-      line.visible = false;
-      line.frustumCulled = false;
-      line.userData.perfTag = 'fx';
-      this.treeCollidersDebugGroup.add(line);
-      this.treeColliderPool.push(line);
-    }
-    this.scene.add(this.treeCollidersDebugGroup);
 
     this.landingHooks = {
       spawnDust: (pos, normal, count) =>
@@ -1111,6 +809,39 @@ export class FlightEngine {
       this.boundOnContextRestored,
     );
 
+    this.soundEngine.setThrusterVolume(this.config.audio.thrusterVolume);
+    this.soundEngine.setJetpackVolume(this.config.audio.jetpackVolume);
+
+    this.economyCtx = {
+      playerState: this.playerState,
+      poiManager: this.poiManager,
+      soundEngine: this.soundEngine,
+      emitToast: (event) => this.callbacks.onHudToast?.(event),
+      emitTelemetry: () => this.emitTelemetry(),
+      emitFuelHullIfChanged: () => this.emitFuelHullIfChanged(),
+      clearReserveToast: () => {
+        this.reserveToastShown = false;
+      },
+      canRefuelInField: () =>
+        this.playerMode === 'ship' || this.physics.landing.state === 'landed',
+      triggerHullDamageFeedback: () => {
+        this.cameraRig.triggerImpactShake(0.8);
+        this.soundEngine.playImpact(0.8);
+      },
+      handleHullFailure: () => this.handleHullFailureFlow(),
+      resetWorldForNewGame: () => {
+        this.reserveToastShown = false;
+        this.collectTimer = 0;
+        this.collectTargetKind = 'none';
+        this.sonarCooldownRemaining = 0;
+        this.sonarRevealRemaining = 0;
+        this.sonarWaveElapsed = -1;
+        this.landOnSurface();
+        this.lastLandingDir.copy(this.physics.landing.landedDir);
+        this.lastLandingBody = this.physics.landing.landedBody;
+      },
+    };
+
     this.timer.connect(document);
     this.timer.reset();
     this.frameId = requestAnimationFrame(this.tick);
@@ -1136,6 +867,8 @@ export class FlightEngine {
     }
     this.cameraRig.setPlanetRadius(next.planet.planetRadius);
     this.spaceBackground.updateParams(next.backdrop);
+    this.soundEngine.setThrusterVolume(next.audio.thrusterVolume);
+    this.soundEngine.setJetpackVolume(next.audio.jetpackVolume);
 
     if (prevMode !== next.cameraMode) {
       if (next.cameraMode === 'orbit') {
@@ -1402,6 +1135,86 @@ export class FlightEngine {
     }
   }
 
+  private ensureColliderDebugObjects(): void {
+    if (this.debugCollidersBuilt) return;
+    this.debugCollidersBuilt = true;
+
+    const unitBoxGeo = new THREE.BoxGeometry(1, 1, 1);
+    this.debugBoxEdgesGeo = new THREE.EdgesGeometry(unitBoxGeo);
+    unitBoxGeo.dispose();
+
+    const unitTreeCylGeo = new THREE.CylinderGeometry(0.72, 0.72, 1, 10, 1, true);
+    this.debugTreeWireGeo = new THREE.WireframeGeometry(unitTreeCylGeo);
+    unitTreeCylGeo.dispose();
+
+    this.debugShipMat = new THREE.LineBasicMaterial({ color: 0x22d3ee });
+    this.debugGearMat = new THREE.LineBasicMaterial({ color: 0xfbbf24 });
+    this.debugTreeMat = new THREE.LineBasicMaterial({ color: 0x4ade80 });
+
+    this.shipCollidersDebugGroup.visible = false;
+    this.shipCollidersDebugGroup.userData.perfTag = 'fx';
+    for (let i = 0; i < this.shipModel.colliders.length; i++) {
+      const col = this.shipModel.colliders[i];
+      const line = new THREE.LineSegments(
+        this.debugBoxEdgesGeo,
+        col.requiresGear ? this.debugGearMat : this.debugShipMat,
+      );
+      line.position.set(
+        (col.min.x + col.max.x) * 0.5,
+        (col.min.y + col.max.y) * 0.5,
+        (col.min.z + col.max.z) * 0.5,
+      );
+      line.scale.set(
+        col.max.x - col.min.x,
+        col.max.y - col.min.y,
+        col.max.z - col.min.z,
+      );
+      line.userData.perfTag = 'fx';
+      this.shipCollidersDebugGroup.add(line);
+      if (col.requiresGear) {
+        this.shipGearDebugLines.push(line);
+      }
+    }
+    this.physics.shipRoot.add(this.shipCollidersDebugGroup);
+
+    this.treeCollidersDebugGroup.visible = false;
+    this.treeCollidersDebugGroup.userData.perfTag = 'fx';
+    for (let i = 0; i < 64; i++) {
+      const line = new THREE.LineSegments(
+        this.debugTreeWireGeo,
+        this.debugTreeMat,
+      );
+      line.visible = false;
+      line.frustumCulled = false;
+      line.userData.perfTag = 'fx';
+      this.treeCollidersDebugGroup.add(line);
+      this.treeColliderPool.push(line);
+    }
+    this.scene.add(this.treeCollidersDebugGroup);
+  }
+
+  public setDebugEnabled(enabled: boolean): void {
+    this.debugEnabled = enabled;
+    if (enabled) {
+      this.ensureColliderDebugObjects();
+      return;
+    }
+    this.fpsHistoryCount = 0;
+    this.fpsBucketElapsed = 0;
+    this.fpsBucketFrames = 0;
+    if (this.debugCollidersBuilt) {
+      this.shipCollidersDebugGroup.visible = false;
+      this.treeCollidersDebugGroup.visible = false;
+    }
+    if (this.diagnostics.showStationColliders) {
+      this.stationManager.setDebugCollidersVisible(false);
+    }
+    this.stationManager.setLightLeakMarkersVisible(false);
+    if (this.benchmarkActive || this.descentBenchmarkActive) {
+      this.cancelBenchmark();
+    }
+  }
+
   public setDiagnostics(flags: DiagnosticFlags): void {
     const prev = this.diagnostics;
     this.diagnostics = { ...flags };
@@ -1476,11 +1289,20 @@ export class FlightEngine {
       this.planetManager.setUseStandardTerrain(flags.useStandardTerrain);
     }
     if (flags.showColliders !== prev.showColliders) {
-      this.shipCollidersDebugGroup.visible = flags.showColliders;
-      this.treeCollidersDebugGroup.visible = flags.showColliders;
+      if (this.debugEnabled && flags.showColliders) {
+        this.ensureColliderDebugObjects();
+      }
+      if (this.debugCollidersBuilt) {
+        this.shipCollidersDebugGroup.visible =
+          this.debugEnabled && flags.showColliders;
+        this.treeCollidersDebugGroup.visible =
+          this.debugEnabled && flags.showColliders;
+      }
     }
     if (flags.showStationColliders !== prev.showStationColliders) {
-      this.stationManager.setDebugCollidersVisible(flags.showStationColliders);
+      this.stationManager.setDebugCollidersVisible(
+        this.debugEnabled && flags.showStationColliders,
+      );
     }
     if (flags.noPois !== prev.noPois) {
       this.poiManager.setForceDisabled(flags.noPois);
@@ -2164,33 +1986,11 @@ export class FlightEngine {
   }
 
   private initSunPhaseForSpot(spot: THREE.Vector3): void {
-    const len = spot.length();
-    if (len < 0.001) {
-      this.sunPhaseOffset = 0.6;
-      return;
-    }
-    const ux = spot.x / len;
-    const uy = spot.y / len;
-    const uz = spot.z / len;
-    const peakTheta = Math.atan2(
-      uy * Math.sin(SUN_ORBIT_TILT) + uz * Math.cos(SUN_ORBIT_TILT),
-      ux,
-    );
-    // Start in bright morning/mid-morning moving toward noon -> sunset -> night
-    this.sunPhaseOffset = peakTheta - 0.5;
+    this.sunPhaseOffset = computeSunPhaseOffset(spot.x, spot.y, spot.z);
   }
 
   private computeSunDir(elapsed: number, out: THREE.Vector3): THREE.Vector3 {
-    const theta =
-      this.sunPhaseOffset + elapsed * ((Math.PI * 2) / DAY_CYCLE_SECONDS);
-    const sinT = Math.sin(theta);
-    return out
-      .set(
-        Math.cos(theta),
-        sinT * Math.sin(SUN_ORBIT_TILT),
-        sinT * Math.cos(SUN_ORBIT_TILT),
-      )
-      .normalize();
+    return computePureSunDir(elapsed, this.sunPhaseOffset, out);
   }
 
   private syncLandingClearing(): void {
@@ -2832,281 +2632,75 @@ export class FlightEngine {
   }
 
   public sellResource(id: ResourceId, amount?: number): void {
-    const res = this.playerState.sellResource(id, amount);
-    if (res.sold > 0) {
-      this.soundEngine.playCollect('crystal');
-      this.callbacks.onHudToast?.({
-        text: `Vendido ${res.sold}× ${RESOURCES[id].name} (+${res.earned} Créditos)`,
-        tone: 'success',
-      });
-      this.emitTelemetry();
-    }
+    sellResourceAction(this.economyCtx, id, amount);
   }
 
   public sellAllResources(): void {
-    const res = this.playerState.sellAllResources();
-    if (res.soldTotal > 0) {
-      this.soundEngine.playCollect('ruin');
-      this.callbacks.onHudToast?.({
-        text: `Carga vendida: +${res.earned} Créditos (${res.soldTotal} itens)`,
-        tone: 'success',
-      });
-      this.emitTelemetry();
-    }
+    sellAllResourcesAction(this.economyCtx);
   }
 
   public sellResourceAtStation(id: ResourceId, amount?: number): void {
-    const res = this.playerState.sellResource(id, amount, true);
-    if (res.sold > 0) {
-      this.soundEngine.playTradeSell();
-      this.callbacks.onHudToast?.({
-        text: `Vendido ${res.sold}× ${RESOURCES[id].name} (+${res.earned} Créditos)`,
-        tone: 'success',
-      });
-      this.emitTelemetry();
-    }
+    sellResourceAtStationAction(this.economyCtx, id, amount);
   }
 
   public sellAllResourcesAtStation(): void {
-    const res = this.playerState.sellAllResources(true);
-    if (res.soldTotal > 0) {
-      this.soundEngine.playTradeSell();
-      this.callbacks.onHudToast?.({
-        text: `Carga vendida na estação: +${res.earned} Créditos (${res.soldTotal} itens)`,
-        tone: 'success',
-      });
-      this.emitTelemetry();
-    }
+    sellAllResourcesAtStationAction(this.economyCtx);
   }
 
   public buyUpgrade(id: UpgradeId): void {
-    const res = this.playerState.buyUpgrade(id);
-    if (res.ok) {
-      this.soundEngine.playTradeBuy();
-      this.callbacks.onHudToast?.({
-        text: `${UPGRADE_DEFS[id].name} Nv. ${res.level} instalado (-${res.cost} Créditos)`,
-        tone: 'success',
-      });
-      this.emitFuelHullIfChanged();
-      this.emitTelemetry();
-    } else if (res.reason === 'credits') {
-      this.callbacks.onHudToast?.({
-        text: 'Créditos insuficientes',
-        tone: 'warn',
-      });
-    }
+    buyUpgradeAction(this.economyCtx, id);
   }
 
   public buyRefuelService(): void {
-    const res = this.playerState.buyRefuelService();
-    if (res.ok) {
-      this.reserveToastShown = false;
-      this.soundEngine.playTradeBuy();
-      this.callbacks.onHudToast?.({
-        text: res.partial
-          ? `Abastecimento parcial (+${res.gained} comb., -${res.cost} Créditos)`
-          : `Tanque cheio (+${res.gained} comb., -${res.cost} Créditos)`,
-        tone: 'success',
-      });
-      this.emitFuelHullIfChanged();
-      this.emitTelemetry();
-    } else if (this.playerState.fuel < this.playerState.getMaxFuel() - 0.5) {
-      this.callbacks.onHudToast?.({
-        text: 'Créditos insuficientes para abastecer',
-        tone: 'warn',
-      });
-    }
+    buyRefuelServiceAction(this.economyCtx);
   }
 
   public buyRepairService(): void {
-    const res = this.playerState.buyRepairService();
-    if (res.ok) {
-      this.soundEngine.playTradeBuy();
-      this.callbacks.onHudToast?.({
-        text: res.partial
-          ? `Reparo parcial (+${res.repaired}% casco, -${res.cost} Créditos)`
-          : `Casco restaurado (+${res.repaired}%, -${res.cost} Créditos)`,
-        tone: 'success',
-      });
-      this.emitFuelHullIfChanged();
-      this.emitTelemetry();
-    } else if (this.playerState.hull < 99.5) {
-      this.callbacks.onHudToast?.({
-        text: 'Créditos insuficientes para reparar',
-        tone: 'warn',
-      });
-    }
+    buyRepairServiceAction(this.economyCtx);
   }
 
   public useCrystalForFuel(): void {
-    if (
-      this.playerMode !== 'ship' &&
-      this.physics.landing.state !== 'landed'
-    ) {
-      this.callbacks.onHudToast?.({
-        text: 'Aproxime ou pouse a nave para reabastecer',
-        tone: 'warn',
-      });
-      return;
-    }
-    const res = this.playerState.useCrystalForFuel();
-    if (res.ok) {
-      this.reserveToastShown = false;
-      this.soundEngine.playCollect('crystal');
-      this.callbacks.onHudToast?.({
-        text: `Combustível recarregado (+${res.gained || CRYSTAL_FUEL_REFILL})`,
-        tone: 'success',
-      });
-      this.emitFuelHullIfChanged();
-      this.emitTelemetry();
-    }
+    useCrystalForFuelAction(this.economyCtx);
   }
 
   public repairHullWithScrap(): void {
-    const res = this.playerState.repairHullWithScrap();
-    if (res.ok) {
-      this.soundEngine.playCollect('wreck');
-      this.callbacks.onHudToast?.({
-        text: `Casco reparado (+${res.repaired || SCRAP_HULL_REPAIR}%)`,
-        tone: 'success',
-      });
-      this.emitFuelHullIfChanged();
-      this.emitTelemetry();
-    }
+    repairHullWithScrapAction(this.economyCtx);
   }
 
   public resetNewGame(showToast = true): void {
-    this.playerState.resetNewGame();
-    this.poiManager.resetAllPois();
-    this.reserveToastShown = false;
-    this.collectTimer = 0;
-    this.collectTargetKind = 'none';
-    this.sonarCooldownRemaining = 0;
-    this.sonarRevealRemaining = 0;
-    this.sonarWaveElapsed = -1;
-    this.landOnSurface();
-    this.lastLandingDir.copy(this.physics.landing.landedDir);
-    this.lastLandingBody = this.physics.landing.landedBody;
-    if (showToast) {
-      this.callbacks.onHudToast?.({
-        text: 'Novo jogo iniciado · Progresso zerado',
-        tone: 'info',
-      });
-    }
-    this.emitFuelHullIfChanged();
-    this.emitTelemetry();
+    resetNewGameAction(this.economyCtx, showToast);
   }
 
   public debugAddCredits(amount = 100): void {
-    this.playerState.addCredits(amount);
-    this.callbacks.onHudToast?.({
-      text: `+${amount} Créditos adicionados (diagnóstico)`,
-      tone: 'info',
-    });
-    this.emitTelemetry();
+    debugAddCreditsAction(this.economyCtx, amount);
   }
 
   public debugFillInventory(): void {
-    const added = this.playerState.fillInventoryDebug();
-    const cap = this.playerState.getCapacity();
-    this.callbacks.onHudToast?.({
-      text:
-        added > 0
-          ? `Inventário preenchido (+${added} itens)`
-          : `Inventário já está cheio (${cap}/${cap})`,
-      tone: added > 0 ? 'info' : 'warn',
-    });
-    this.emitTelemetry();
+    debugFillInventoryAction(this.economyCtx);
   }
 
   public getMissionOffers(): StationMission[] {
-    this.playerState.syncMissionHour();
-    const hints = this.poiManager.getPlanetRuinHints();
-    return generateMissionOffers(this.playerState.missionRefreshSeed, hints);
+    return getMissionOffersAction(this.economyCtx);
   }
 
   public acceptMission(offer: StationMission): void {
-    const res = this.playerState.acceptMission(offer);
-    if (res.ok) {
-      this.soundEngine.playMissionAccepted();
-      this.callbacks.onHudToast?.({
-        text: `Missão aceita: ${offer.title}`,
-        tone: 'info',
-      });
-      this.emitTelemetry();
-    } else if (res.reason === 'limit') {
-      this.callbacks.onHudToast?.({
-        text: 'Limite de 3 missões ativas atingido',
-        tone: 'warn',
-      });
-    }
+    acceptMissionAction(this.economyCtx, offer);
   }
 
   public abandonMission(missionId: string): void {
-    if (this.playerState.abandonMission(missionId)) {
-      this.callbacks.onHudToast?.({
-        text: 'Missão abandonada',
-        tone: 'info',
-      });
-      this.emitTelemetry();
-    }
+    abandonMissionAction(this.economyCtx, missionId);
   }
 
   public turnInMission(missionId: string): void {
-    const res = this.playerState.turnInMission(missionId);
-    if (res.ok && res.mission) {
-      this.soundEngine.playMissionCompleted();
-      this.callbacks.onHudToast?.({
-        text: `Missão entregue: +${res.mission.rewardCredits} Cr · +${res.mission.rewardRep} Rep`,
-        tone: 'success',
-      });
-      if (res.leveledUp && res.newLevel !== undefined) {
-        this.callbacks.onHudToast?.({
-          text: `Reputação elevada: ${REPUTATION_TITLES[res.newLevel]}!`,
-          tone: 'success',
-        });
-      }
-      this.emitTelemetry();
-    }
+    turnInMissionAction(this.economyCtx, missionId);
   }
 
   public debugCompleteActiveMission(): void {
-    const res = this.playerState.completeFirstActiveMissionDebug();
-    if (res.ok && res.mission) {
-      this.soundEngine.playMissionCompleted();
-      this.callbacks.onHudToast?.({
-        text: `Missão concluída (diagnóstico): +${res.mission.rewardCredits} Cr · +${res.mission.rewardRep} Rep`,
-        tone: 'success',
-      });
-      if (res.leveledUp && res.newLevel !== undefined) {
-        this.callbacks.onHudToast?.({
-          text: `Reputação elevada: ${REPUTATION_TITLES[res.newLevel]}!`,
-          tone: 'success',
-        });
-      }
-      this.emitTelemetry();
-    } else {
-      this.callbacks.onHudToast?.({
-        text: 'Nenhuma missão ativa para concluir',
-        tone: 'warn',
-      });
-    }
+    debugCompleteActiveMissionAction(this.economyCtx);
   }
 
   public debugDamageHull(): void {
-    this.cameraRig.triggerImpactShake(0.8);
-    this.soundEngine.playImpact(0.8);
-    const res = this.playerState.applyHullDamage(30);
-    if (res.failed) {
-      this.handleHullFailureFlow();
-    } else {
-      this.callbacks.onHudToast?.({
-        text: `Dano de 30 aplicado ao casco (${Math.round(res.hull)}%)`,
-        tone: 'warn',
-      });
-      this.emitFuelHullIfChanged();
-      this.emitTelemetry();
-    }
+    debugDamageHullAction(this.economyCtx);
   }
 
   private resetCollectState(): void {
@@ -3585,9 +3179,31 @@ export class FlightEngine {
     }
   }
 
+  private framePhysSpeed = 0;
+  private framePhysThrustPower = 0;
+  private framePhysAtmoRatio = 0;
+  private frameIsThrustInput = false;
+  private frameInOrbitalBody = false;
+  private frameAtmoT = 0;
+  private frameDayFactor = 0;
+  private frameSunsetFactor = 0;
+  private frameTTerrain = 0;
+  private frameTPhysics = 0;
+  private frameTCharacter = 0;
+  private frameTParticles = 0;
+  private frameTFlora = 0;
+  private frameTCamHud = 0;
+  private frameTRender = 0;
+  private frameTPoiUpdate = 0;
+  private frameTPoiHud = 0;
+  private frameTAutosave = 0;
+  private frameProgBefore = 0;
+  private frameProgAfter = 0;
+
   private tick = (timestamp: number): void => {
     if (this.disposed) return;
-    const cpuStart = performance.now();
+    const measureDebug = this.debugEnabled;
+    const cpuStart = measureDebug ? performance.now() : 0;
 
     this.timer.update(timestamp);
     const rawDt = this.timer.getDelta();
@@ -3608,106 +3224,179 @@ export class FlightEngine {
     const validFrameSample =
       Number.isFinite(rawDt) && rawDt > 0 && rawDt < 0.5 && !document.hidden;
 
-    if (
-      validFrameSample &&
-      this.descentBenchmarkActive
-    ) {
-      if (this.descentPhase === 'wait') {
-        this.descentWaitElapsed += rawDt;
-        if (this.descentWaitElapsed >= DESCENT_ORBIT_WAIT_SECONDS) {
-          this.descentPhase = 'descent';
-          this.resetDescentRunAccumulators();
-          const stepDef = DESCENT_BENCHMARK_STEPS[this.descentStepIdx];
-          if (stepDef.key === 'autoQuality') {
-            this.qualityScaler.setEnabledSilent(true);
-            this.qualityScaler.prepareForAutoBenchmark();
-            this.scalerPausedByBenchmark = false;
-            this.syncQualityScalerPause();
-          }
-          this.snapshotDescentStartGraphicsState();
-          this.callbacks.onBenchmarkProgress?.({
-            active: true,
-            kind: 'descent',
-            stepIndex: this.descentStepIdx,
-            totalSteps: DESCENT_BENCHMARK_STEPS.length,
-            label: stepDef.bannerLabel,
-            remainingSec: 16,
-            altitude: this.physics.shipAltitude,
-          });
-        } else if (
-          this.descentLastProgressEmit < 0 ||
-          this.descentWaitElapsed - this.descentLastProgressEmit >= 0.25
-        ) {
-          this.descentLastProgressEmit = this.descentWaitElapsed;
-          const stepDef = DESCENT_BENCHMARK_STEPS[this.descentStepIdx];
-          this.callbacks.onBenchmarkProgress?.({
-            active: true,
-            kind: 'descent',
-            stepIndex: this.descentStepIdx,
-            totalSteps: DESCENT_BENCHMARK_STEPS.length,
-            label: `${stepDef.bannerLabel} (órbita ${(DESCENT_ORBIT_WAIT_SECONDS - this.descentWaitElapsed).toFixed(1)}s)`,
-            remainingSec: 18 - this.descentWaitElapsed,
-            altitude: this.descentStartAlt,
-          });
-        }
-      } else if (this.hasPendingDescentFrame) {
-        // Commit previous frame now that its exact wall-clock rawDt is known
-        this.commitPendingDescentFrame(rawDt);
-        if (this.disposed) return;
-      }
+    if (validFrameSample && this.descentBenchmarkActive) {
+      if (this.stepDescentBenchmarkWaitOrCommit(rawDt)) return;
     }
 
-    if (validFrameSample) {
-      this.fpsBucketElapsed += rawDt;
-      this.fpsBucketFrames += 1;
-      if (this.fpsBucketElapsed >= 1.0) {
-        const bucketFps = this.fpsBucketFrames / this.fpsBucketElapsed;
-        this.fpsHistory1s[this.fpsHistoryIdx] = bucketFps;
-        this.fpsHistoryIdx = (this.fpsHistoryIdx + 1) % 10;
-        if (this.fpsHistoryCount < 10) {
-          this.fpsHistoryCount++;
-        }
-        this.fpsBucketElapsed = 0;
-        this.fpsBucketFrames = 0;
-      }
+    if (measureDebug && validFrameSample) {
+      this.stepDebugFpsBucket(rawDt);
     }
     const dt = Math.min(rawDt, 0.05);
     const elapsed = this.timer.getElapsed();
 
-    let tTerrain = 0;
-    let tPhysics = 0;
-    let tCharacter = 0;
-    let tParticles = 0;
-    let tFlora = 0;
-    let tCamHud = 0;
+    this.frameTTerrain = 0;
+    this.frameTPhysics = 0;
+    this.frameTCharacter = 0;
+    this.frameTParticles = 0;
+    this.frameTFlora = 0;
+    this.frameTCamHud = 0;
+    this.frameTPoiUpdate = 0;
+    this.frameTPoiHud = 0;
+    this.frameTAutosave = 0;
 
-    this.stationManager.beginCollisionStatsFrame();
-    let tMark = performance.now();
+    if (measureDebug) {
+      this.stationManager.beginCollisionStatsFrame();
+    }
+    let tMark = measureDebug ? performance.now() : 0;
     this.computeSunDir(elapsed, _sunDir);
     this.planetManager.update(elapsed, _sunDir);
-    tTerrain += performance.now() - tMark;
+    if (measureDebug) this.frameTTerrain += performance.now() - tMark;
 
     const isCharMode = this.playerMode === 'character';
-    let physSpeed = this.physics.velocity.length();
-    let physThrustPower = 0;
-    let physAtmoRatio = this.physics.atmospherePct / 100;
-    let isThrustInput = false;
+    this.updatePhysicsAndCharacter(dt, elapsed, isCharMode, measureDebug);
+
+    const focusPos = this.titleScreenActive
+      ? this.physics.shipRoot.position
+      : this.playerMode === 'character'
+        ? this.character.root.position
+        : this.physics.shipRoot.position;
+
+    this.updateAudioAndParticles(dt, elapsed, focusPos, isCharMode, measureDebug);
+    this.updateWorldSystems(dt, elapsed, focusPos, isCharMode, measureDebug);
+    this.updateLightingAndCamera(dt, elapsed, focusPos, measureDebug);
+    this.updateHorizonAndCulling(dt, elapsed, focusPos, measureDebug);
+
+    if (measureDebug) {
+      this.updateDebugColliders(elapsed, focusPos);
+    }
+
+    this.updateDescentScale(dt);
+    this.applyEffectivePixelRatio();
+
+    this.frameProgBefore = this.renderer.info.programs
+      ? this.renderer.info.programs.length
+      : 0;
+    tMark = measureDebug ? performance.now() : 0;
+    this.renderer.render(this.scene, this.cameraRig.camera);
+    this.frameTRender = measureDebug ? performance.now() - tMark : 0;
+    this.frameProgAfter = this.renderer.info.programs
+      ? this.renderer.info.programs.length
+      : 0;
+
+    tMark = measureDebug ? performance.now() : 0;
+    if (!this.titleScreenActive) {
+      this.updateHudFrame(dt, elapsed, focusPos, measureDebug);
+    }
+
+    if (measureDebug) {
+      this.stationManager.endCollisionStatsFrame(rawDt);
+      this.frameTCamHud += performance.now() - tMark;
+    }
+
+    const cpuMs = measureDebug ? performance.now() - cpuStart : 0;
+    this.recordFrameStatsAndBenchmarks(rawDt, validFrameSample, cpuMs);
+
+    if (this.isSoftwareGl) {
+      this.afterDraw(this.tick);
+    } else {
+      this.frameId = requestAnimationFrame(this.tick);
+    }
+  };
+
+  private stepDescentBenchmarkWaitOrCommit(rawDt: number): boolean {
+    if (this.descentPhase === 'wait') {
+      this.descentWaitElapsed += rawDt;
+      if (this.descentWaitElapsed >= DESCENT_ORBIT_WAIT_SECONDS) {
+        this.descentPhase = 'descent';
+        this.resetDescentRunAccumulators();
+        const stepDef = DESCENT_BENCHMARK_STEPS[this.descentStepIdx];
+        if (stepDef.key === 'autoQuality') {
+          this.qualityScaler.setEnabledSilent(true);
+          this.qualityScaler.prepareForAutoBenchmark();
+          this.scalerPausedByBenchmark = false;
+          this.syncQualityScalerPause();
+        }
+        this.snapshotDescentStartGraphicsState();
+        this.callbacks.onBenchmarkProgress?.({
+          active: true,
+          kind: 'descent',
+          stepIndex: this.descentStepIdx,
+          totalSteps: DESCENT_BENCHMARK_STEPS.length,
+          label: stepDef.bannerLabel,
+          remainingSec: 16,
+          altitude: this.physics.shipAltitude,
+        });
+      } else if (
+        this.descentLastProgressEmit < 0 ||
+        this.descentWaitElapsed - this.descentLastProgressEmit >= 0.25
+      ) {
+        this.descentLastProgressEmit = this.descentWaitElapsed;
+        const stepDef = DESCENT_BENCHMARK_STEPS[this.descentStepIdx];
+        this.callbacks.onBenchmarkProgress?.({
+          active: true,
+          kind: 'descent',
+          stepIndex: this.descentStepIdx,
+          totalSteps: DESCENT_BENCHMARK_STEPS.length,
+          label: `${stepDef.bannerLabel} (órbita ${(DESCENT_ORBIT_WAIT_SECONDS - this.descentWaitElapsed).toFixed(1)}s)`,
+          remainingSec: 18 - this.descentWaitElapsed,
+          altitude: this.descentStartAlt,
+        });
+      }
+      return false;
+    }
+    if (this.hasPendingDescentFrame) {
+      // Commit previous frame now that its exact wall-clock rawDt is known
+      this.commitPendingDescentFrame(rawDt);
+      if (this.disposed) return true;
+    }
+    return false;
+  }
+
+  private stepDebugFpsBucket(rawDt: number): void {
+    this.fpsBucketElapsed += rawDt;
+    this.fpsBucketFrames += 1;
+    if (this.fpsBucketElapsed >= 1.0) {
+      const bucketFps = this.fpsBucketFrames / this.fpsBucketElapsed;
+      this.fpsHistory1s[this.fpsHistoryIdx] = bucketFps;
+      this.fpsHistoryIdx = (this.fpsHistoryIdx + 1) % 10;
+      if (this.fpsHistoryCount < 10) {
+        this.fpsHistoryCount++;
+      }
+      this.fpsBucketElapsed = 0;
+      this.fpsBucketFrames = 0;
+    }
+  }
+
+  private updatePhysicsAndCharacter(
+    dt: number,
+    elapsed: number,
+    isCharMode: boolean,
+    measureDebug: boolean,
+  ): void {
+    this.framePhysSpeed = this.physics.velocity.length();
+    this.framePhysThrustPower = 0;
+    this.framePhysAtmoRatio = this.physics.atmospherePct / 100;
+    this.frameIsThrustInput = false;
 
     if (this.titleScreenActive) {
       this.wantsFire = false;
       this.isThrusting = false;
       this.isBoosting = false;
-      isThrustInput = false;
-      physSpeed = 0;
-      physThrustPower = 0;
-    } else if (this.benchmarkActive) {
+      this.frameIsThrustInput = false;
+      this.framePhysSpeed = 0;
+      this.framePhysThrustPower = 0;
+      return;
+    }
+    if (this.benchmarkActive) {
       this.wantsFire = false;
       this.isThrusting = false;
       this.isBoosting = false;
-      isThrustInput = false;
-    } else if (this.descentBenchmarkActive && this.descentPhase === 'wait') {
+      this.frameIsThrustInput = false;
+      return;
+    }
+    if (this.descentBenchmarkActive && this.descentPhase === 'wait') {
       // Hold ship stationary at exact initial orbit pose while rendering 2s settle frames
-      tMark = performance.now();
+      const tMark = measureDebug ? performance.now() : 0;
       this.physics.prepareDescentState(
         this.descentOrbitPos,
         this.descentOrbitQuat,
@@ -3736,181 +3425,184 @@ export class FlightEngine {
         this.descentStartAlt,
         this.config.planet.atmosphereHeight,
       );
-      tPhysics += performance.now() - tMark;
-      physSpeed = 0;
-      physThrustPower = 0;
-      physAtmoRatio = physOut.atmoRatio;
+      if (measureDebug) this.frameTPhysics += performance.now() - tMark;
+      this.framePhysSpeed = 0;
+      this.framePhysThrustPower = 0;
+      this.framePhysAtmoRatio = physOut.atmoRatio;
       this.wantsFire = false;
       this.isThrusting = false;
       this.isBoosting = false;
-      isThrustInput = false;
-    } else {
-      tMark = performance.now();
-      let shipInputs: FlightInputSample;
-      if (this.descentBenchmarkActive) {
-        this.applyDescentAutopilotInputs();
-        shipInputs = AUTOPILOT_INPUTS;
-      } else {
-        shipInputs = isCharMode
-          ? IDLE_FLIGHT_INPUTS
-          : this.inputController.sampleFlightInputs(
-              this.config.ship.invertPitch,
-            );
-      }
-      const landingControlled = this.physics.landing.isControlling;
+      this.frameIsThrustInput = false;
+      return;
+    }
 
-      const physOut = this.physics.step(dt, elapsed, {
-        inputs: shipInputs,
-        ship: this.config.ship,
+    let tMark = measureDebug ? performance.now() : 0;
+    let shipInputs: FlightInputSample;
+    if (this.descentBenchmarkActive) {
+      this.applyDescentAutopilotInputs();
+      shipInputs = AUTOPILOT_INPUTS;
+    } else {
+      shipInputs = isCharMode
+        ? IDLE_FLIGHT_INPUTS
+        : this.inputController.sampleFlightInputs(
+            this.config.ship.invertPitch,
+          );
+    }
+    const landingControlled = this.physics.landing.isControlling;
+
+    const physOut = this.physics.step(dt, elapsed, {
+      inputs: shipInputs,
+      ship: this.config.ship,
+      planet: this.config.planet,
+      planetManager: this.planetManager,
+      stationManager: this.stationManager,
+      upgrades: this.playerState.upgrades,
+      beaconPos: this.beaconController.position,
+      targetLocked:
+        isCharMode || landingControlled || this.descentBenchmarkActive
+          ? false
+          : this.targetLocked,
+      shadowMapEnabled: this.renderer.shadowMap.enabled,
+      landingHooks: this.landingHooks,
+      floraManager: this.floraManager,
+      floraEnabled: this.config.flora.enabled,
+      cameraMode: isCharMode
+        ? 'chase'
+        : this.descentBenchmarkActive && this.config.cameraMode === 'orbit'
+          ? 'chase'
+          : this.config.cameraMode,
+      disableHorizonLeveling:
+        this.descentBenchmarkActive && !this.descentGroundHoverActive,
+      autopilotMaxSpeed: this.descentBenchmarkActive
+        ? this.descentAutopilotMaxSpeed
+        : undefined,
+      reserveMode: this.descentBenchmarkActive
+        ? false
+        : this.playerState.isReserveMode(),
+    });
+    this.syncLandingClearing();
+
+    if (!this.descentBenchmarkActive) {
+      if (!landingControlled && !isCharMode) {
+        const prevFuel = this.playerState.fuel;
+        this.playerState.consumeFuel(
+          dt,
+          shipInputs.isThrusting,
+          physOut.isBoosting,
+        );
+        if (this.playerState.fuel > 0.001) {
+          this.reserveToastShown = false;
+        } else if (prevFuel > 0 && !this.reserveToastShown) {
+          this.reserveToastShown = true;
+          this.callbacks.onHudToast?.({
+            text: 'Combustível esgotado · Modo reserva (15%)',
+            tone: 'warn',
+          });
+          this.lastTelemetryEmit = -1;
+        }
+      }
+
+      if (physOut.impactDamage > 0) {
+        this.cameraRig.triggerImpactShake(physOut.impactSeverity);
+        this.soundEngine.playImpact(physOut.impactSeverity);
+        const dmgRes = this.playerState.applyHullDamage(physOut.impactDamage);
+        if (dmgRes.failed) {
+          this.handleHullFailureFlow();
+        } else {
+          this.callbacks.onHudToast?.({
+            text: `Impacto no casco (-${Math.round(physOut.impactDamage)}%)`,
+            tone: 'warn',
+          });
+          this.lastTelemetryEmit = -1;
+        }
+      }
+      this.emitFuelHullIfChanged();
+    }
+
+    if (
+      this.descentBenchmarkActive &&
+      this.descentPhase === 'descent' &&
+      !this.descentGroundHoverActive &&
+      this.descentBraking &&
+      this.physics.shipAltitude <= 10.5
+    ) {
+      this.descentGroundHoverActive = true;
+      this.descentGroundElapsed = 0;
+      this.descentGroundDt = 0;
+      this.descentGroundFrames = 0;
+    }
+
+    if (this.descentBenchmarkActive && this.descentGroundHoverActive) {
+      _localUp.copy(this.physics.shipRoot.position).normalize();
+      const hoverSurfR = this.planetManager.getRenderedSurfaceRadiusAt(
+        _localUp.x,
+        _localUp.y,
+        _localUp.z,
+      );
+      this.physics.shipRoot.position
+        .copy(_localUp)
+        .multiplyScalar(hoverSurfR + 10.0);
+      this.physics.velocity.set(0, 0, 0);
+      this.physics.shipAltitude = 10.0;
+      this.physics.reentryIntensity = 0;
+      physOut.speed = 0;
+    }
+    if (measureDebug) this.frameTPhysics += performance.now() - tMark;
+
+    this.framePhysSpeed = physOut.speed;
+    this.framePhysThrustPower = physOut.thrustPower;
+    this.framePhysAtmoRatio = physOut.atmoRatio;
+    this.wantsFire =
+      isCharMode || landingControlled || this.descentBenchmarkActive
+        ? false
+        : shipInputs.wantsFire;
+    this.isThrusting =
+      isCharMode || landingControlled ? false : shipInputs.isThrusting;
+    this.isBoosting =
+      isCharMode || landingControlled ? false : physOut.isBoosting;
+    this.frameIsThrustInput =
+      isCharMode || landingControlled ? false : shipInputs.thrust > 0.05;
+
+    if (this.playerMode === 'character' && !this.descentBenchmarkActive) {
+      tMark = measureDebug ? performance.now() : 0;
+      const charInputs = this.inputController.sampleCharacterInputs();
+      _shipWorldQuat
+        .copy(this.physics.shipQuat)
+        .multiply(this.shipModel.group.quaternion);
+      this.character.step(dt, elapsed, {
+        inputs: charInputs,
+        cameraMode: this.config.characterCamera,
         planet: this.config.planet,
         planetManager: this.planetManager,
         stationManager: this.stationManager,
-        upgrades: this.playerState.upgrades,
-        beaconPos: this.beaconController.position,
-        targetLocked:
-          isCharMode || landingControlled || this.descentBenchmarkActive
-            ? false
-            : this.targetLocked,
-        shadowMapEnabled: this.renderer.shadowMap.enabled,
-        landingHooks: this.landingHooks,
         floraManager: this.floraManager,
         floraEnabled: this.config.flora.enabled,
-        cameraMode: isCharMode
-          ? 'chase'
-          : this.descentBenchmarkActive && this.config.cameraMode === 'orbit'
-            ? 'chase'
-            : this.config.cameraMode,
-        disableHorizonLeveling:
-          this.descentBenchmarkActive && !this.descentGroundHoverActive,
-        autopilotMaxSpeed: this.descentBenchmarkActive
-          ? this.descentAutopilotMaxSpeed
-          : undefined,
-        reserveMode: this.descentBenchmarkActive
-          ? false
-          : this.playerState.isReserveMode(),
+        shipPos: this.physics.shipRoot.position,
+        shipQuat: _shipWorldQuat,
+        shipColliders: this.shipModel.colliders,
+        shipGearActive: this.physics.landing.gearT > 0.2,
       });
-      this.syncLandingClearing();
-
-      if (!this.descentBenchmarkActive) {
-        if (!landingControlled && !isCharMode) {
-          const prevFuel = this.playerState.fuel;
-          this.playerState.consumeFuel(
-            dt,
-            shipInputs.isThrusting,
-            physOut.isBoosting,
-          );
-          if (this.playerState.fuel > 0.001) {
-            this.reserveToastShown = false;
-          } else if (prevFuel > 0 && !this.reserveToastShown) {
-            this.reserveToastShown = true;
-            this.callbacks.onHudToast?.({
-              text: 'Combustível esgotado · Modo reserva (15%)',
-              tone: 'warn',
-            });
-            this.lastTelemetryEmit = -1;
-          }
-        }
-
-        if (physOut.impactDamage > 0) {
-          this.cameraRig.triggerImpactShake(physOut.impactSeverity);
-          this.soundEngine.playImpact(physOut.impactSeverity);
-          const dmgRes = this.playerState.applyHullDamage(physOut.impactDamage);
-          if (dmgRes.failed) {
-            this.handleHullFailureFlow();
-          } else {
-            this.callbacks.onHudToast?.({
-              text: `Impacto no casco (-${Math.round(physOut.impactDamage)}%)`,
-              tone: 'warn',
-            });
-            this.lastTelemetryEmit = -1;
-          }
-        }
-        this.emitFuelHullIfChanged();
+      this.updateOnFootCollection(dt, elapsed, charInputs.collectHeld);
+      if (measureDebug) this.frameTCharacter += performance.now() - tMark;
+    } else {
+      this.nearStationInteract = false;
+      if (this.prevStationPromptVisible) {
+        this.prevStationPromptVisible = false;
+        this.stationPromptOut.visible = false;
+        this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
       }
-
-      if (
-        this.descentBenchmarkActive &&
-        this.descentPhase === 'descent' &&
-        !this.descentGroundHoverActive &&
-        this.descentBraking &&
-        this.physics.shipAltitude <= 10.5
-      ) {
-        this.descentGroundHoverActive = true;
-        this.descentGroundElapsed = 0;
-        this.descentGroundDt = 0;
-        this.descentGroundFrames = 0;
-      }
-
-      if (this.descentBenchmarkActive && this.descentGroundHoverActive) {
-        _localUp.copy(this.physics.shipRoot.position).normalize();
-        const hoverSurfR = this.planetManager.getRenderedSurfaceRadiusAt(
-          _localUp.x,
-          _localUp.y,
-          _localUp.z,
-        );
-        this.physics.shipRoot.position
-          .copy(_localUp)
-          .multiplyScalar(hoverSurfR + 10.0);
-        this.physics.velocity.set(0, 0, 0);
-        this.physics.shipAltitude = 10.0;
-        this.physics.reentryIntensity = 0;
-        physOut.speed = 0;
-      }
-      tPhysics += performance.now() - tMark;
-
-      physSpeed = physOut.speed;
-      physThrustPower = physOut.thrustPower;
-      physAtmoRatio = physOut.atmoRatio;
-      this.wantsFire =
-        isCharMode || landingControlled || this.descentBenchmarkActive
-          ? false
-          : shipInputs.wantsFire;
-      this.isThrusting =
-        isCharMode || landingControlled ? false : shipInputs.isThrusting;
-      this.isBoosting =
-        isCharMode || landingControlled ? false : physOut.isBoosting;
-      isThrustInput =
-        isCharMode || landingControlled ? false : shipInputs.thrust > 0.05;
-
-      if (this.playerMode === 'character' && !this.descentBenchmarkActive) {
-        tMark = performance.now();
-        const charInputs = this.inputController.sampleCharacterInputs();
-        _shipWorldQuat
-          .copy(this.physics.shipQuat)
-          .multiply(this.shipModel.group.quaternion);
-        this.character.step(dt, elapsed, {
-          inputs: charInputs,
-          cameraMode: this.config.characterCamera,
-          planet: this.config.planet,
-          planetManager: this.planetManager,
-          stationManager: this.stationManager,
-          floraManager: this.floraManager,
-          floraEnabled: this.config.flora.enabled,
-          shipPos: this.physics.shipRoot.position,
-          shipQuat: _shipWorldQuat,
-          shipColliders: this.shipModel.colliders,
-          shipGearActive: this.physics.landing.gearT > 0.2,
-        });
-        this.updateOnFootCollection(dt, elapsed, charInputs.collectHeld);
-        tCharacter += performance.now() - tMark;
-      } else {
-        this.nearStationInteract = false;
-        if (this.prevStationPromptVisible) {
-          this.prevStationPromptVisible = false;
-          this.stationPromptOut.visible = false;
-          this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
-        }
-        this.prevCollectHeld = false;
-        this.resetCollectState();
-      }
+      this.prevCollectHeld = false;
+      this.resetCollectState();
     }
+  }
 
-    const focusPos = this.titleScreenActive
-      ? this.physics.shipRoot.position
-      : this.playerMode === 'character'
-        ? this.character.root.position
-        : this.physics.shipRoot.position;
-
+  private updateAudioAndParticles(
+    dt: number,
+    elapsed: number,
+    focusPos: THREE.Vector3,
+    isCharMode: boolean,
+    measureDebug: boolean,
+  ): void {
     _wreckSmokeSources.count =
       this.descentBenchmarkActive || this.titleScreenActive
         ? 0
@@ -3924,7 +3616,7 @@ export class FlightEngine {
             4,
           );
 
-    tMark = performance.now();
+    const tMark = measureDebug ? performance.now() : 0;
     this.soundEngine.updateAtmosphereEntry(
       this.titleScreenActive ? 0 : this.physics.reentryIntensity,
     );
@@ -3938,7 +3630,9 @@ export class FlightEngine {
       );
     } else {
       this.soundEngine.updateThrusters(
-        isThrustInput || this.isBoosting ? physThrustPower : 0,
+        this.frameIsThrustInput || this.isBoosting
+          ? this.framePhysThrustPower
+          : 0,
         this.isBoosting,
         false,
       );
@@ -3948,11 +3642,11 @@ export class FlightEngine {
       shipQuat: this.physics.shipQuat,
       shipVisualQuat: this.shipModel.group.quaternion,
       shipVelocity: this.physics.velocity,
-      isThrusting: isThrustInput,
+      isThrusting: this.frameIsThrustInput,
       isBoosting: this.isBoosting,
-      thrustPower: physThrustPower,
-      atmoRatio: physAtmoRatio,
-      speed: physSpeed,
+      thrustPower: this.framePhysThrustPower,
+      atmoRatio: this.framePhysAtmoRatio,
+      speed: this.framePhysSpeed,
       reentryIntensity: this.titleScreenActive
         ? 0
         : this.physics.reentryIntensity,
@@ -3960,8 +3654,16 @@ export class FlightEngine {
       disableReentryParticles: this.diagnostics.noReentryParticles,
       wreckSmoke: _wreckSmokeSources,
     });
-    tParticles += performance.now() - tMark;
+    if (measureDebug) this.frameTParticles += performance.now() - tMark;
+  }
 
+  private updateWorldSystems(
+    dt: number,
+    elapsed: number,
+    focusPos: THREE.Vector3,
+    isCharMode: boolean,
+    measureDebug: boolean,
+  ): void {
     // Global rotating Sun DirectionalLight anchored around focusPos for crisp shadows & planetary/lunar day-night cycle
     this.keyLight.position.copy(focusPos).addScaledVector(_sunDir, 320);
     this.keyLight.target.position.copy(focusPos);
@@ -3976,7 +3678,7 @@ export class FlightEngine {
       this.playerMode === 'character' ||
       this.physics.landing.state !== 'flying';
 
-    tMark = performance.now();
+    const tMark = measureDebug ? performance.now() : 0;
     this.floraManager.update(
       dt,
       focusPos,
@@ -3996,9 +3698,9 @@ export class FlightEngine {
         ? this.physics.velocity
         : undefined,
     );
-    tFlora += performance.now() - tMark;
+    if (measureDebug) this.frameTFlora += performance.now() - tMark;
 
-    const tPoiStart = performance.now();
+    const tPoiStart = measureDebug ? performance.now() : 0;
     this.poiManager.update(
       elapsed,
       focusPos,
@@ -4025,8 +3727,8 @@ export class FlightEngine {
         tone: 'info',
       });
     }
-    const tPoiUpdate = performance.now() - tPoiStart;
-    tFlora += tPoiUpdate;
+    this.frameTPoiUpdate = measureDebug ? performance.now() - tPoiStart : 0;
+    if (measureDebug) this.frameTFlora += this.frameTPoiUpdate;
 
     if (
       !this.titleScreenActive &&
@@ -4053,7 +3755,7 @@ export class FlightEngine {
         camera: this.cameraRig.camera,
         shipPos: this.physics.shipRoot.position,
         shipQuat: this.physics.shipQuat,
-        shipVelocityLen: physSpeed,
+        shipVelocityLen: this.framePhysSpeed,
         beaconPos: this.beaconController.position,
         planetManager: this.planetManager,
         onBeaconHit: () => this.handleBeaconCaptured(),
@@ -4062,8 +3764,15 @@ export class FlightEngine {
 
       this.beaconController.update(elapsed, dt, this.planetManager);
     }
+  }
 
-    tMark = performance.now();
+  private updateLightingAndCamera(
+    dt: number,
+    elapsed: number,
+    focusPos: THREE.Vector3,
+    measureDebug: boolean,
+  ): void {
+    const tMark = measureDebug ? performance.now() : 0;
     // Day/Night atmosphere & lighting modulation at player/ship location
     const moon = this.planetManager.getMoonState();
     const nearMoon =
@@ -4095,6 +3804,11 @@ export class FlightEngine {
     const sunsetFactor = Math.exp(-Math.pow((sunDot - 0.02) * 4.5, 2));
 
     const atmoT = inOrbitalBody ? 0 : this.physics.atmospherePct / 100;
+    this.frameInOrbitalBody = inOrbitalBody;
+    this.frameAtmoT = atmoT;
+    this.frameDayFactor = dayFactor;
+    this.frameSunsetFactor = sunsetFactor;
+
     const atmoDayCover =
       atmoT * THREE.MathUtils.smoothstep(dayFactor, 0.05, 0.45);
     const skyVisibility =
@@ -4182,7 +3896,7 @@ export class FlightEngine {
               : this.config.cameraMode,
           shipPos: this.physics.shipRoot.position,
           shipQuat: this.physics.shipQuat,
-          speed: physSpeed,
+          speed: this.framePhysSpeed,
           maxSpeed: this.config.ship.maxSpeed,
           reentryIntensity: this.physics.reentryIntensity,
           landingState: this.physics.landing.state,
@@ -4192,9 +3906,21 @@ export class FlightEngine {
     }
 
     this.spaceBackground.update(elapsed, this.cameraRig.camera.position);
-    tCamHud += performance.now() - tMark;
+    if (measureDebug) this.frameTCamHud += performance.now() - tMark;
+  }
 
-    tMark = performance.now();
+  private updateHorizonAndCulling(
+    dt: number,
+    elapsed: number,
+    focusPos: THREE.Vector3,
+    measureDebug: boolean,
+  ): void {
+    const tMark = measureDebug ? performance.now() : 0;
+    const inOrbitalBody = this.frameInOrbitalBody;
+    const atmoT = this.frameAtmoT;
+    const dayFactor = this.frameDayFactor;
+    const sunsetFactor = this.frameSunsetFactor;
+
     const camDist = this.cameraRig.camera.position.length();
     const baseR =
       this.config.planet.planetRadius +
@@ -4317,14 +4043,16 @@ export class FlightEngine {
       this.cameraRig.camera,
       focusPos,
     );
-    tTerrain += performance.now() - tMark;
+    if (measureDebug) this.frameTTerrain += performance.now() - tMark;
+  }
 
+  private updateDebugColliders(elapsed: number, focusPos: THREE.Vector3): void {
     if (elapsed - this.lastOtherAudit >= 1.0) {
       this.lastOtherAudit = elapsed;
       this.auditOtherDraws();
     }
 
-    if (this.diagnostics.showColliders) {
+    if (this.diagnostics.showColliders && this.debugCollidersBuilt) {
       this.shipCollidersDebugGroup.quaternion.copy(this.shipModel.group.quaternion);
       const gearVisible = this.physics.landing.gearT > 0.2;
       for (let i = 0; i < this.shipGearDebugLines.length; i++) {
@@ -4353,144 +4081,97 @@ export class FlightEngine {
         this.treeColliderPool[i].visible = false;
       }
     }
+  }
 
-    this.updateDescentScale(dt);
-    this.applyEffectivePixelRatio();
+  private updateHudFrame(
+    dt: number,
+    elapsed: number,
+    focusPos: THREE.Vector3,
+    measureDebug: boolean,
+  ): void {
+    this.lastIndicator = computeOffScreenIndicator(
+      this.cameraRig.camera,
+      this.beaconController.position,
+      this.lastViewportW,
+      this.lastViewportH,
+      this.config.backdrop.indicatorMargin,
+    );
+    this.callbacks.onIndicatorFrame?.(this.lastIndicator);
 
-    const progBefore = this.renderer.info.programs
-      ? this.renderer.info.programs.length
-      : 0;
-    tMark = performance.now();
-    this.renderer.render(this.scene, this.cameraRig.camera);
-    const tRender = performance.now() - tMark;
-    const progAfter = this.renderer.info.programs
-      ? this.renderer.info.programs.length
-      : 0;
-
-    tMark = performance.now();
-    let tPoiHud = 0;
-    let tAutosave = 0;
-
-    if (!this.titleScreenActive) {
-      this.lastIndicator = computeOffScreenIndicator(
-        this.cameraRig.camera,
-        this.beaconController.position,
-        this.lastViewportW,
-        this.lastViewportH,
-        this.config.backdrop.indicatorMargin,
-      );
-      this.callbacks.onIndicatorFrame?.(this.lastIndicator);
-
-      // Sonar cooldown, wave pulse & reveal timer
-      if (this.diagnostics.noSonarCooldown) {
-        this.sonarCooldownRemaining = 0;
-      } else if (this.sonarCooldownRemaining > 0) {
-        this.sonarCooldownRemaining = Math.max(0, this.sonarCooldownRemaining - dt);
+    // Sonar cooldown, wave pulse & reveal timer
+    if (this.diagnostics.noSonarCooldown) {
+      this.sonarCooldownRemaining = 0;
+    } else if (this.sonarCooldownRemaining > 0) {
+      this.sonarCooldownRemaining = Math.max(0, this.sonarCooldownRemaining - dt);
+    }
+    if (this.sonarRevealRemaining > 0) {
+      this.sonarRevealRemaining = Math.max(0, this.sonarRevealRemaining - dt);
+    }
+    if (this.sonarWaveElapsed >= 0) {
+      this.sonarWaveElapsed += dt;
+      if (this.sonarWaveElapsed >= 1.2) {
+        this.sonarWaveElapsed = -1;
       }
-      if (this.sonarRevealRemaining > 0) {
-        this.sonarRevealRemaining = Math.max(0, this.sonarRevealRemaining - dt);
-      }
-      if (this.sonarWaveElapsed >= 0) {
-        this.sonarWaveElapsed += dt;
-        if (this.sonarWaveElapsed >= 1.2) {
-          this.sonarWaveElapsed = -1;
-        }
-      }
+    }
 
-      const sonarWaveProg =
-        this.sonarWaveElapsed >= 0
-          ? Math.min(1, this.sonarWaveElapsed / 1.2)
-          : -1;
-      const sonarRevealAlpha =
-        this.sonarRevealRemaining <= 0
-          ? 0
-          : this.sonarRevealRemaining < SONAR_FADE_SEC
-            ? this.sonarRevealRemaining / SONAR_FADE_SEC
-            : 1;
-      const sonarCooldownProg =
-        this.diagnostics.noSonarCooldown || this.sonarCooldownRemaining <= 0
-          ? 1
-          : 1 - this.sonarCooldownRemaining / SONAR_COOLDOWN_SEC;
-      const sonarStationFlash =
-        sonarWaveProg >= 0 ? Math.sin(sonarWaveProg * Math.PI) : 0;
+    const sonarWaveProg =
+      this.sonarWaveElapsed >= 0
+        ? Math.min(1, this.sonarWaveElapsed / 1.2)
+        : -1;
+    const sonarRevealAlpha =
+      this.sonarRevealRemaining <= 0
+        ? 0
+        : this.sonarRevealRemaining < SONAR_FADE_SEC
+          ? this.sonarRevealRemaining / SONAR_FADE_SEC
+          : 1;
+    const sonarCooldownProg =
+      this.diagnostics.noSonarCooldown || this.sonarCooldownRemaining <= 0
+        ? 1
+        : 1 - this.sonarCooldownRemaining / SONAR_COOLDOWN_SEC;
+    const sonarStationFlash =
+      sonarWaveProg >= 0 ? Math.sin(sonarWaveProg * Math.PI) : 0;
 
-      const sonarBusyNow =
-        sonarWaveProg >= 0 ||
-        this.sonarCooldownRemaining > 0 ||
-        this.sonarRevealRemaining > 0;
-      if (sonarBusyNow || this.sonarHudWasBusy) {
-        this.sonarHudState.waveProgress = sonarWaveProg;
-        this.sonarHudState.revealAlpha = sonarRevealAlpha;
-        this.sonarHudState.cooldownProgress = sonarCooldownProg;
-        this.sonarHudState.cooldownSec = this.sonarCooldownRemaining;
-        this.sonarHudState.stationFlash = sonarStationFlash;
-        this.callbacks.onSonarHudFrame?.(this.sonarHudState);
-        this.sonarHudWasBusy = sonarBusyNow;
-      }
+    const sonarBusyNow =
+      sonarWaveProg >= 0 ||
+      this.sonarCooldownRemaining > 0 ||
+      this.sonarRevealRemaining > 0;
+    if (sonarBusyNow || this.sonarHudWasBusy) {
+      this.sonarHudState.waveProgress = sonarWaveProg;
+      this.sonarHudState.revealAlpha = sonarRevealAlpha;
+      this.sonarHudState.cooldownProgress = sonarCooldownProg;
+      this.sonarHudState.cooldownSec = this.sonarCooldownRemaining;
+      this.sonarHudState.stationFlash = sonarStationFlash;
+      this.callbacks.onSonarHudFrame?.(this.sonarHudState);
+      this.sonarHudWasBusy = sonarBusyNow;
+    }
 
-      if (!this.descentBenchmarkActive) {
-        // Ship indicator (character mode only, > 60 m show, < 40 m hide)
-        if (this.playerMode === 'character') {
-          const shipDist = this.character.root.position.distanceTo(
-            this.physics.shipRoot.position,
-          );
-          if (shipDist > 60) {
-            this.shipIndicatorVisible = true;
-          } else if (shipDist < 40) {
-            this.shipIndicatorVisible = false;
-          }
-          if (this.shipIndicatorVisible) {
-            computeOffScreenIndicatorInto(
-              this.cameraRig.camera,
-              this.physics.shipRoot.position,
-              this.lastViewportW,
-              this.lastViewportH,
-              this.config.backdrop.indicatorMargin,
-              this.shipIndicator,
-              '#22d3ee',
-            );
-            this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
-            this.shipIndicatorHadActive = true;
-          } else if (this.shipIndicatorHadActive) {
-            this.shipIndicator.active = false;
-            this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
-            this.shipIndicatorHadActive = false;
-          }
-        } else {
+    if (!this.descentBenchmarkActive) {
+      // Ship indicator (character mode only, > 60 m show, < 40 m hide)
+      if (this.playerMode === 'character') {
+        const shipDist = this.character.root.position.distanceTo(
+          this.physics.shipRoot.position,
+        );
+        if (shipDist > 60) {
+          this.shipIndicatorVisible = true;
+        } else if (shipDist < 40) {
           this.shipIndicatorVisible = false;
-          if (this.shipIndicatorHadActive) {
-            this.shipIndicator.active = false;
-            this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
-            this.shipIndicatorHadActive = false;
-          }
         }
-
-        // Station indicator (sonar-only at any distance, hidden inside gravity zone)
-        const inStationGravity =
-          (this.playerMode === 'character' &&
-            this.character.activeBody === 'station') ||
-          this.stationManager.isInsideGravityZone(focusPos);
-        if (this.sonarRevealRemaining > 0 && !inStationGravity) {
-          const stationState = this.stationManager.getStationState();
+        if (this.shipIndicatorVisible) {
           computeOffScreenIndicatorInto(
             this.cameraRig.camera,
-            stationState.center,
+            this.physics.shipRoot.position,
             this.lastViewportW,
             this.lastViewportH,
             this.config.backdrop.indicatorMargin,
-            this.stationIndicator,
-            '#c084fc',
+            this.shipIndicator,
+            '#22d3ee',
           );
-          this.stationIndicator.sonarFlash = sonarStationFlash;
-          this.stationIndicator.alpha = sonarRevealAlpha;
-          this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
-          this.stationIndicatorHadActive = true;
-        } else if (this.stationIndicatorHadActive) {
-          this.stationIndicator.active = false;
-          this.stationIndicator.sonarFlash = 0;
-          this.stationIndicator.alpha = 0;
-          this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
-          this.stationIndicatorHadActive = false;
+          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+          this.shipIndicatorHadActive = true;
+        } else if (this.shipIndicatorHadActive) {
+          this.shipIndicator.active = false;
+          this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+          this.shipIndicatorHadActive = false;
         }
       } else {
         this.shipIndicatorVisible = false;
@@ -4499,258 +4180,300 @@ export class FlightEngine {
           this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
           this.shipIndicatorHadActive = false;
         }
-        if (this.stationIndicatorHadActive) {
-          this.stationIndicator.active = false;
-          this.stationIndicator.sonarFlash = 0;
-          this.stationIndicator.alpha = 0;
-          this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
-          this.stationIndicatorHadActive = false;
-        }
       }
 
-      if (!this.descentBenchmarkActive) {
-        const tPoiHudStart = performance.now();
-        if (!this.diagnostics.noPois && this.sonarRevealRemaining > 0) {
-          const sonarRange = getSonarRange(this.playerState.upgrades);
-          const sonarCands = this.poiManager.fillSonarCandidates(
-            focusPos,
-            sonarRange,
-            elapsed,
-          );
-          let anySonarActive = false;
-          for (let i = 0; i < this.sonarMarkers.length; i++) {
-            const cand = sonarCands[i];
-            const marker = this.sonarMarkers[i];
-            if (cand && cand.id >= 0) {
-              computeOffScreenIndicatorInto(
-                this.cameraRig.camera,
-                cand.worldPos,
-                this.lastViewportW,
-                this.lastViewportH,
-                this.config.backdrop.indicatorMargin,
-                marker,
-                POI_COLORS[cand.type],
-              );
-              marker.type = cand.type;
-              marker.label = POI_LABELS[cand.type];
-              anySonarActive = true;
-            } else {
-              marker.active = false;
-            }
-          }
-          if (anySonarActive || this.sonarMarkersHadActive) {
-            this.callbacks.onSonarMarkersFrame?.(
-              this.sonarMarkers,
-              sonarRevealAlpha,
+      // Station indicator (sonar-only at any distance, hidden inside gravity zone)
+      const inStationGravity =
+        (this.playerMode === 'character' &&
+          this.character.activeBody === 'station') ||
+        this.stationManager.isInsideGravityZone(focusPos);
+      if (this.sonarRevealRemaining > 0 && !inStationGravity) {
+        const stationState = this.stationManager.getStationState();
+        computeOffScreenIndicatorInto(
+          this.cameraRig.camera,
+          stationState.center,
+          this.lastViewportW,
+          this.lastViewportH,
+          this.config.backdrop.indicatorMargin,
+          this.stationIndicator,
+          '#c084fc',
+        );
+        this.stationIndicator.sonarFlash = sonarStationFlash;
+        this.stationIndicator.alpha = sonarRevealAlpha;
+        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+        this.stationIndicatorHadActive = true;
+      } else if (this.stationIndicatorHadActive) {
+        this.stationIndicator.active = false;
+        this.stationIndicator.sonarFlash = 0;
+        this.stationIndicator.alpha = 0;
+        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+        this.stationIndicatorHadActive = false;
+      }
+    } else {
+      this.shipIndicatorVisible = false;
+      if (this.shipIndicatorHadActive) {
+        this.shipIndicator.active = false;
+        this.callbacks.onShipIndicatorFrame?.(this.shipIndicator);
+        this.shipIndicatorHadActive = false;
+      }
+      if (this.stationIndicatorHadActive) {
+        this.stationIndicator.active = false;
+        this.stationIndicator.sonarFlash = 0;
+        this.stationIndicator.alpha = 0;
+        this.callbacks.onStationIndicatorFrame?.(this.stationIndicator);
+        this.stationIndicatorHadActive = false;
+      }
+    }
+
+    if (!this.descentBenchmarkActive) {
+      const tPoiHudStart = measureDebug ? performance.now() : 0;
+      if (!this.diagnostics.noPois && this.sonarRevealRemaining > 0) {
+        const sonarRange = getSonarRange(this.playerState.upgrades);
+        const sonarCands = this.poiManager.fillSonarCandidates(
+          focusPos,
+          sonarRange,
+          elapsed,
+        );
+        let anySonarActive = false;
+        for (let i = 0; i < this.sonarMarkers.length; i++) {
+          const cand = sonarCands[i];
+          const marker = this.sonarMarkers[i];
+          if (cand && cand.id >= 0) {
+            computeOffScreenIndicatorInto(
+              this.cameraRig.camera,
+              cand.worldPos,
+              this.lastViewportW,
+              this.lastViewportH,
+              this.config.backdrop.indicatorMargin,
+              marker,
+              POI_COLORS[cand.type],
             );
-            this.sonarMarkersHadActive = anySonarActive;
-          }
-        } else if (this.sonarMarkersHadActive) {
-          for (let i = 0; i < this.sonarMarkers.length; i++) {
-            this.sonarMarkers[i].active = false;
-          }
-          this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
-          this.sonarMarkersHadActive = false;
-        }
-        tPoiHud = performance.now() - tPoiHudStart;
-
-        if (!this.benchmarkActive) {
-          this.callbacks.onCollectHudFrame?.(this.collectHudState);
-        } else {
-          this.resetCollectState();
-          this.callbacks.onCollectHudFrame?.(this.collectHudState);
-        }
-
-        const tSaveStart = performance.now();
-        if (!this.diagnostics.noAutosave && this.playerState.dirty) {
-          const fastFlight =
-            this.playerMode === 'ship' &&
-            this.physics.landing.state === 'flying' &&
-            physSpeed > 12;
-          if (!fastFlight) {
-            this.playerState.requestSave(tSaveStart, true);
+            marker.type = cand.type;
+            marker.label = POI_LABELS[cand.type];
+            anySonarActive = true;
+          } else {
+            marker.active = false;
           }
         }
-        tAutosave = performance.now() - tSaveStart;
-
-        // Active explore mission target check + dedicated HUD marker
-        if (this.playerState.syncMissionHour()) {
-          this.lastTelemetryEmit = -1;
-        }
-        let activeExploreMission: StationMission | null = null;
-        const missions = this.playerState.activeMissions;
-        for (let i = 0; i < missions.length; i++) {
-          const m = missions[i];
-          if (m.type === 'explore' && !m.visited && m.poiId !== undefined) {
-            if (this.poiManager.getPoiWorldPos(m.poiId, _poiPos)) {
-              if (focusPos.distanceToSquared(_poiPos) <= 35 * 35) {
-                if (this.playerState.markExplorePoiVisited(m.poiId)) {
-                  this.soundEngine.playCollect('ruin');
-                  this.callbacks.onHudToast?.({
-                    text: 'Ruínas exploradas! Volte ao Despacho para entregar.',
-                    tone: 'success',
-                  });
-                  this.lastTelemetryEmit = -1;
-                }
-              } else if (!activeExploreMission) {
-                activeExploreMission = m;
-              }
-            }
-          }
-        }
-        if (activeExploreMission && activeExploreMission.poiId !== undefined && this.poiManager.getPoiWorldPos(activeExploreMission.poiId, _poiPos)) {
-          computeOffScreenIndicatorInto(
-            this.cameraRig.camera,
-            _poiPos,
-            this.lastViewportW,
-            this.lastViewportH,
-            this.config.backdrop.indicatorMargin,
-            this.missionMarker,
-            '#fbbf24',
+        if (anySonarActive || this.sonarMarkersHadActive) {
+          this.callbacks.onSonarMarkersFrame?.(
+            this.sonarMarkers,
+            sonarRevealAlpha,
           );
-          this.missionMarker.label = activeExploreMission.poiSectorLabel ?? 'Ruínas (Missão)';
-          this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
-          this.missionMarkerHadActive = true;
-        } else if (this.missionMarkerHadActive) {
-          this.missionMarker.active = false;
-          this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
-          this.missionMarkerHadActive = false;
+          this.sonarMarkersHadActive = anySonarActive;
         }
+      } else if (this.sonarMarkersHadActive) {
+        for (let i = 0; i < this.sonarMarkers.length; i++) {
+          this.sonarMarkers[i].active = false;
+        }
+        this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+        this.sonarMarkersHadActive = false;
+      }
+      if (measureDebug) this.frameTPoiHud = performance.now() - tPoiHudStart;
+
+      if (!this.benchmarkActive) {
+        this.callbacks.onCollectHudFrame?.(this.collectHudState);
       } else {
-        if (this.sonarMarkersHadActive) {
-          for (let i = 0; i < this.sonarMarkers.length; i++) {
-            this.sonarMarkers[i].active = false;
-          }
-          this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
-          this.sonarMarkersHadActive = false;
-        }
-        if (this.missionMarkerHadActive) {
-          this.missionMarker.active = false;
-          this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
-          this.missionMarkerHadActive = false;
-        }
         this.resetCollectState();
         this.callbacks.onCollectHudFrame?.(this.collectHudState);
       }
 
-      this.callbacks.onReentryFrame?.(
-        this.physics.reentryIntensity,
-        this.diagnostics.noReentryGlow,
-      );
-
-      if (this.callbacks.onHorizonFrame) {
-        const camPos = this.cameraRig.camera.position;
-        const camDist2 = camPos.length();
-        let groundR = this.config.planet.planetRadius;
-        if (camDist2 > 0.001 && camDist2 < this.config.planet.planetRadius + 25) {
-          _shipDir.copy(camPos).divideScalar(camDist2);
-          groundR = this.planetManager.getRenderedSurfaceRadiusAt(
-            _shipDir.x,
-            _shipDir.y,
-            _shipDir.z,
-          );
+      const tSaveStart = performance.now();
+      if (!this.diagnostics.noAutosave && this.playerState.dirty) {
+        const fastFlight =
+          this.playerMode === 'ship' &&
+          this.physics.landing.state === 'flying' &&
+          this.framePhysSpeed > 12;
+        if (!fastFlight) {
+          this.playerState.requestSave(tSaveStart, true);
         }
-        this.callbacks.onHorizonFrame(
-          computeHorizonHud(
-            this.cameraRig.camera,
-            this.config.planet.planetRadius,
-            groundR,
-            this.config.planet.atmosphereHeight,
-            this.playerMode === 'character' ? 'chase' : this.config.cameraMode,
-            this.lastViewportW,
-            this.lastViewportH,
-          ),
+      }
+      this.frameTAutosave = performance.now() - tSaveStart;
+
+      // Active explore mission target check + dedicated HUD marker
+      if (this.playerState.syncMissionHour()) {
+        this.lastTelemetryEmit = -1;
+      }
+      let activeExploreMission: StationMission | null = null;
+      const missions = this.playerState.activeMissions;
+      for (let i = 0; i < missions.length; i++) {
+        const m = missions[i];
+        if (m.type === 'explore' && !m.visited && m.poiId !== undefined) {
+          if (this.poiManager.getPoiWorldPos(m.poiId, _poiPos)) {
+            if (focusPos.distanceToSquared(_poiPos) <= 35 * 35) {
+              if (this.playerState.markExplorePoiVisited(m.poiId)) {
+                this.soundEngine.playCollect('ruin');
+                this.callbacks.onHudToast?.({
+                  text: 'Ruínas exploradas! Volte ao Despacho para entregar.',
+                  tone: 'success',
+                });
+                this.lastTelemetryEmit = -1;
+              }
+            } else if (!activeExploreMission) {
+              activeExploreMission = m;
+            }
+          }
+        }
+      }
+      if (
+        activeExploreMission &&
+        activeExploreMission.poiId !== undefined &&
+        this.poiManager.getPoiWorldPos(activeExploreMission.poiId, _poiPos)
+      ) {
+        computeOffScreenIndicatorInto(
+          this.cameraRig.camera,
+          _poiPos,
+          this.lastViewportW,
+          this.lastViewportH,
+          this.config.backdrop.indicatorMargin,
+          this.missionMarker,
+          '#fbbf24',
+        );
+        this.missionMarker.label =
+          activeExploreMission.poiSectorLabel ?? 'Ruínas (Missão)';
+        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+        this.missionMarkerHadActive = true;
+      } else if (this.missionMarkerHadActive) {
+        this.missionMarker.active = false;
+        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+        this.missionMarkerHadActive = false;
+      }
+    } else {
+      if (this.sonarMarkersHadActive) {
+        for (let i = 0; i < this.sonarMarkers.length; i++) {
+          this.sonarMarkers[i].active = false;
+        }
+        this.callbacks.onSonarMarkersFrame?.(this.sonarMarkers, 0);
+        this.sonarMarkersHadActive = false;
+      }
+      if (this.missionMarkerHadActive) {
+        this.missionMarker.active = false;
+        this.callbacks.onMissionMarkerFrame?.(this.missionMarker);
+        this.missionMarkerHadActive = false;
+      }
+      this.resetCollectState();
+      this.callbacks.onCollectHudFrame?.(this.collectHudState);
+    }
+
+    this.callbacks.onReentryFrame?.(
+      this.physics.reentryIntensity,
+      this.diagnostics.noReentryGlow,
+    );
+
+    if (this.callbacks.onHorizonFrame) {
+      const camPos = this.cameraRig.camera.position;
+      const camDist2 = camPos.length();
+      let groundR = this.config.planet.planetRadius;
+      if (camDist2 > 0.001 && camDist2 < this.config.planet.planetRadius + 25) {
+        _shipDir.copy(camPos).divideScalar(camDist2);
+        groundR = this.planetManager.getRenderedSurfaceRadiusAt(
+          _shipDir.x,
+          _shipDir.y,
+          _shipDir.z,
         );
       }
+      this.callbacks.onHorizonFrame(
+        computeHorizonHud(
+          this.cameraRig.camera,
+          this.config.planet.planetRadius,
+          groundR,
+          this.config.planet.atmosphereHeight,
+          this.playerMode === 'character' ? 'chase' : this.config.cameraMode,
+          this.lastViewportW,
+          this.lastViewportH,
+        ),
+      );
+    }
 
-      if (elapsed - this.lastFastTelemetryEmit >= 0.12 || this.lastTelemetryEmit < 0) {
-        this.lastFastTelemetryEmit = elapsed;
+    if (elapsed - this.lastFastTelemetryEmit >= 0.12 || this.lastTelemetryEmit < 0) {
+      this.lastFastTelemetryEmit = elapsed;
 
-        const charOffPlanet =
-          this.playerMode === 'character' &&
-          (this.character.activeBody === 'moon' ||
-            this.character.activeBody === 'station');
-        const fastSpeed =
-          this.playerMode === 'character'
-            ? this.character.speed
-            : this.physics.velocity.length();
-        const fastAlt =
-          this.playerMode === 'character'
-            ? this.character.altitude
-            : this.physics.shipAltitude;
-        const fastInSpace = charOffPlanet ? true : this.physics.inSpace;
-        const fastAtmoPct = charOffPlanet ? 0 : this.physics.atmospherePct;
-        const fastFps = Math.round(1 / Math.max(this.avgFpsDt, 0.001));
+      const charOffPlanet =
+        this.playerMode === 'character' &&
+        (this.character.activeBody === 'moon' ||
+          this.character.activeBody === 'station');
+      const fastSpeed =
+        this.playerMode === 'character'
+          ? this.character.speed
+          : this.physics.velocity.length();
+      const fastAlt =
+        this.playerMode === 'character'
+          ? this.character.altitude
+          : this.physics.shipAltitude;
+      const fastInSpace = charOffPlanet ? true : this.physics.inSpace;
+      const fastAtmoPct = charOffPlanet ? 0 : this.physics.atmospherePct;
+      const fastFps = Math.round(1 / Math.max(this.avgFpsDt, 0.001));
 
-        this.callbacks.onFastTelemetry?.(
-          fastSpeed,
-          fastAlt,
-          fastInSpace,
-          fastAtmoPct,
-          this.isBoosting,
-          this.physics.turboCharge,
-          this.physics.turboExhausted,
-          fastFps,
-          this.playerMode,
-        );
+      this.callbacks.onFastTelemetry?.(
+        fastSpeed,
+        fastAlt,
+        fastInSpace,
+        fastAtmoPct,
+        this.isBoosting,
+        this.physics.turboCharge,
+        this.physics.turboExhausted,
+        fastFps,
+        this.playerMode,
+      );
 
-        const curLandingState = this.physics.landing.state;
-        let curCanLand = this.lastTeleCanLand;
-        if (this.playerMode === 'ship' && curLandingState === 'flying') {
-          if (
-            this.physics.shipAltitude < 45 ||
-            this.stationManager.isNearStation(this.physics.shipRoot.position, 60)
-          ) {
-            curCanLand = this.physics.landing.evaluate(
-              this.physics.shipRoot.position,
-              this.physics.velocity,
-              this.planetManager,
-              this.stationManager,
-            ).canLand;
-          } else {
-            curCanLand = false;
-          }
+      const curLandingState = this.physics.landing.state;
+      let curCanLand = this.lastTeleCanLand;
+      if (this.playerMode === 'ship' && curLandingState === 'flying') {
+        if (
+          this.physics.shipAltitude < 45 ||
+          this.stationManager.isNearStation(this.physics.shipRoot.position, 60)
+        ) {
+          curCanLand = this.physics.landing.evaluate(
+            this.physics.shipRoot.position,
+            this.physics.velocity,
+            this.planetManager,
+            this.stationManager,
+          ).canLand;
         } else {
           curCanLand = false;
         }
+      } else {
+        curCanLand = false;
+      }
 
-        const invCount = this.playerState.getInventoryCount();
-        const completedCount = this.playerState.completedOfferIds.length;
-        const discreteChanged =
-          this.playerMode !== this.lastTelePlayerMode ||
-          this.config.characterCamera !== this.lastTeleCharCam ||
-          this.character.jetpackEnabled !== this.lastTeleJetpack ||
-          this.character.dampenersEnabled !== this.lastTeleDampeners ||
-          curLandingState !== this.lastTeleLandingState ||
-          curCanLand !== this.lastTeleCanLand ||
-          this.collectHudState.available !== this.lastTeleCollectAvail ||
-          this.collectHudState.label !== this.lastTeleCollectLabel ||
-          this.nearStationInteract !== this.lastTeleNearStation ||
-          (this.stationInteractKiosk ?? '') !== this.lastTeleStationKiosk ||
-          this.stationInteractLabel !== this.lastTeleStationLabel ||
-          this.waypointsCaptured !== this.lastTeleWaypoints ||
-          this.qualityScaler.getLevel() !== this.lastTeleQuality ||
-          this.targetLocked !== this.lastTeleTargetLocked ||
-          this.playerState.credits !== this.lastTeleCredits ||
-          invCount !== this.lastTeleInvCount ||
-          this.playerState.missionRefreshSeed !== this.lastTeleMissionSeed ||
-          completedCount !== this.lastTeleCompletedCount;
+      const invCount = this.playerState.getInventoryCount();
+      const completedCount = this.playerState.completedOfferIds.length;
+      const discreteChanged =
+        this.playerMode !== this.lastTelePlayerMode ||
+        this.config.characterCamera !== this.lastTeleCharCam ||
+        this.character.jetpackEnabled !== this.lastTeleJetpack ||
+        this.character.dampenersEnabled !== this.lastTeleDampeners ||
+        curLandingState !== this.lastTeleLandingState ||
+        curCanLand !== this.lastTeleCanLand ||
+        this.collectHudState.available !== this.lastTeleCollectAvail ||
+        this.collectHudState.label !== this.lastTeleCollectLabel ||
+        this.nearStationInteract !== this.lastTeleNearStation ||
+        (this.stationInteractKiosk ?? '') !== this.lastTeleStationKiosk ||
+        this.stationInteractLabel !== this.lastTeleStationLabel ||
+        this.waypointsCaptured !== this.lastTeleWaypoints ||
+        this.qualityScaler.getLevel() !== this.lastTeleQuality ||
+        this.targetLocked !== this.lastTeleTargetLocked ||
+        this.playerState.credits !== this.lastTeleCredits ||
+        invCount !== this.lastTeleInvCount ||
+        this.playerState.missionRefreshSeed !== this.lastTeleMissionSeed ||
+        completedCount !== this.lastTeleCompletedCount;
 
-        if (
-          this.lastTelemetryEmit < 0 ||
-          discreteChanged ||
-          (this.settingsPanelOpen && elapsed - this.lastTelemetryEmit >= 0.5)
-        ) {
-          this.lastTelemetryEmit = elapsed;
-          this.emitTelemetry();
-        }
+      if (
+        this.lastTelemetryEmit < 0 ||
+        discreteChanged ||
+        (this.settingsPanelOpen && elapsed - this.lastTelemetryEmit >= 0.5)
+      ) {
+        this.lastTelemetryEmit = elapsed;
+        this.emitTelemetry();
       }
     }
+  }
 
-    this.stationManager.endCollisionStatsFrame(rawDt);
-    tCamHud += performance.now() - tMark;
-
-    const cpuMs = performance.now() - cpuStart;
+  private recordFrameStatsAndBenchmarks(
+    rawDt: number,
+    validFrameSample: boolean,
+    cpuMs: number,
+  ): void {
     if (validFrameSample) {
       if (!this.hasFpsSample) {
         this.avgFpsDt = rawDt;
@@ -4770,17 +4493,17 @@ export class FlightEngine {
           this.benchmarkMeasureCpuSum += cpuMs;
           this.benchmarkMeasureCallsSum += this.renderer.info.render.calls;
           this.benchmarkMeasureTrisSum += this.renderer.info.render.triangles;
-          this.benchmarkPoiUpdateSum += tPoiUpdate;
-          if (tPoiUpdate > this.benchmarkPoiUpdateWorst) {
-            this.benchmarkPoiUpdateWorst = tPoiUpdate;
+          this.benchmarkPoiUpdateSum += this.frameTPoiUpdate;
+          if (this.frameTPoiUpdate > this.benchmarkPoiUpdateWorst) {
+            this.benchmarkPoiUpdateWorst = this.frameTPoiUpdate;
           }
-          this.benchmarkPoiHudSum += tPoiHud;
-          if (tPoiHud > this.benchmarkPoiHudWorst) {
-            this.benchmarkPoiHudWorst = tPoiHud;
+          this.benchmarkPoiHudSum += this.frameTPoiHud;
+          if (this.frameTPoiHud > this.benchmarkPoiHudWorst) {
+            this.benchmarkPoiHudWorst = this.frameTPoiHud;
           }
-          this.benchmarkAutosaveSum += tAutosave;
-          if (tAutosave > this.benchmarkAutosaveWorst) {
-            this.benchmarkAutosaveWorst = tAutosave;
+          this.benchmarkAutosaveSum += this.frameTAutosave;
+          if (this.frameTAutosave > this.benchmarkAutosaveWorst) {
+            this.benchmarkAutosaveWorst = this.frameTAutosave;
           }
           if (rawDt * 1000 > 40) {
             this.benchmarkMeasureHitches += 1;
@@ -4881,7 +4604,7 @@ export class FlightEngine {
       this.pendingTris = this.renderer.info.render.triangles;
       this.pendingParticles = this.particleSystem.getActiveCount();
       this.pendingAlt = this.physics.shipAltitude;
-      this.pendingSpeed = physSpeed;
+      this.pendingSpeed = this.framePhysSpeed;
       this.pendingAtmoPct = this.physics.atmospherePct;
       this.pendingReentry = reentryVal;
       this.pendingGlowActive = !this.diagnostics.noReentryGlow && reentryVal >= 0.08;
@@ -4890,15 +4613,15 @@ export class FlightEngine {
         !this.diagnostics.noReentryParticles &&
         reentryVal > 0.14 &&
         this.particleRatio > 0;
-      this.pendingTPhysics = tPhysics;
-      this.pendingTTerrain = tTerrain;
-      this.pendingTFlora = tFlora;
-      this.pendingTParticles = tParticles;
-      this.pendingTCharacter = tCharacter;
-      this.pendingTCamHud = tCamHud;
-      this.pendingTRender = tRender;
-      this.pendingProgBefore = progBefore;
-      this.pendingProgAfter = progAfter;
+      this.pendingTPhysics = this.frameTPhysics;
+      this.pendingTTerrain = this.frameTTerrain;
+      this.pendingTFlora = this.frameTFlora;
+      this.pendingTParticles = this.frameTParticles;
+      this.pendingTCharacter = this.frameTCharacter;
+      this.pendingTCamHud = this.frameTCamHud;
+      this.pendingTRender = this.frameTRender;
+      this.pendingProgBefore = this.frameProgBefore;
+      this.pendingProgAfter = this.frameProgAfter;
       this.pendingQualityLevel = this.qualityScaler.getLevel();
       this.pendingQualityPaused = this.qualityScaler.isPaused();
       this.pendingDescentScale = this.descentScale;
@@ -4909,13 +4632,7 @@ export class FlightEngine {
       this.pendingFloraDensityRatio = this.floraDensityRatio;
       this.pendingFloraViewRatio = this.floraViewRatio;
     }
-
-    if (this.isSoftwareGl) {
-      this.afterDraw(this.tick);
-    } else {
-      this.frameId = requestAnimationFrame(this.tick);
-    }
-  };
+  }
 
   private emitFuelHullIfChanged(): void {
     const snap = this.playerState;
@@ -5129,13 +4846,15 @@ export class FlightEngine {
       this.boundOnContextRestored,
     );
 
-    this.physics.shipRoot.remove(this.shipCollidersDebugGroup);
-    this.scene.remove(this.treeCollidersDebugGroup);
-    this.debugBoxEdgesGeo.dispose();
-    this.debugTreeWireGeo.dispose();
-    this.debugShipMat.dispose();
-    this.debugGearMat.dispose();
-    this.debugTreeMat.dispose();
+    if (this.debugCollidersBuilt) {
+      this.physics.shipRoot.remove(this.shipCollidersDebugGroup);
+      this.scene.remove(this.treeCollidersDebugGroup);
+    }
+    this.debugBoxEdgesGeo?.dispose();
+    this.debugTreeWireGeo?.dispose();
+    this.debugShipMat?.dispose();
+    this.debugGearMat?.dispose();
+    this.debugTreeMat?.dispose();
 
     this.playerState.cancelScheduledSave();
     if (this.playerState.dirty) {

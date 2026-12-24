@@ -26,8 +26,8 @@ import {
   UpgradeId,
 } from './economy';
 
-const PLAYER_STORAGE_KEY = 'aetheris.player.v1';
-const SAVE_SCHEMA_VERSION = 2;
+export const PLAYER_STORAGE_KEY = 'aetheris.player.v1';
+export const SAVE_SCHEMA_VERSION = 2;
 
 export interface ServiceQuote {
   missingPoints: number;
