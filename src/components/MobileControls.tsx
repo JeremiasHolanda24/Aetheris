@@ -134,18 +134,18 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
 
         const zone = stickZoneRef.current;
         if (zone) {
-          zone.classList.toggle('bg-[#090c16]/80', active);
-          zone.classList.toggle('border-amber-400/50', active);
-          zone.classList.toggle('bg-[#090c16]/65', !active);
-          zone.classList.toggle('border-white/15', !active);
+          zone.classList.toggle('border-[var(--hud-amber)]', active);
+          zone.classList.toggle('bg-[#0b1020]/70', active);
+          zone.classList.toggle('border-[var(--hud-border)]', !active);
+          zone.classList.toggle('bg-[#0b1020]/45', !active);
         }
         if (puck) {
-          puck.classList.toggle('bg-amber-500', active);
-          puck.classList.toggle('border-amber-200', active);
-          puck.classList.toggle('text-slate-950', active);
-          puck.classList.toggle('bg-slate-800/90', !active);
-          puck.classList.toggle('border-white/30', !active);
-          puck.classList.toggle('text-slate-200', !active);
+          puck.classList.toggle('bg-[var(--hud-amber)]', active);
+          puck.classList.toggle('border-[var(--hud-amber-bright)]', active);
+          puck.classList.toggle('text-[#050812]', active);
+          puck.classList.toggle('bg-[#0b1020]/90', !active);
+          puck.classList.toggle('border-[var(--hud-cyan)]', !active);
+          puck.classList.toggle('text-[var(--hud-cyan-bright)]', !active);
         }
       },
       [],
@@ -388,37 +388,37 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                 marginLeft: 'env(safe-area-inset-left)',
                 marginBottom: 'env(safe-area-inset-bottom)',
               }}
-              className="pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border flex items-center justify-center bg-[#090c16]/65 border-white/15"
+              className="pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border flex items-center justify-center bg-[#0b1020]/45 border-[var(--hud-border)] transition-colors"
               aria-label={
                 playerMode === 'character'
                   ? 'Analógico de movimento'
                   : 'Manche 3D (Direção, Subir e Descer)'
               }
             >
-              <div className="absolute inset-x-4 h-px bg-white/10 pointer-events-none" />
-              <div className="absolute inset-y-4 w-px bg-white/10 pointer-events-none" />
-              <span className="absolute top-1.5 text-[9px] font-medium text-sky-300/90 pointer-events-none">
-                {playerMode === 'character' ? '▲ Frente' : '▲ Subir'}
+              <div className="absolute inset-x-5 h-px bg-white/10 pointer-events-none" />
+              <div className="absolute inset-y-5 w-px bg-white/10 pointer-events-none" />
+              <span className="absolute top-1.5 text-[9px] font-medium text-[var(--hud-cyan-bright)]/80 pointer-events-none">
+                ▲
               </span>
-              <span className="absolute bottom-1.5 text-[9px] font-medium text-slate-400 pointer-events-none">
-                {playerMode === 'character' ? '▼ Trás' : '▼ Descer'}
+              <span className="absolute bottom-1.5 text-[9px] font-medium text-[var(--hud-muted)] pointer-events-none">
+                ▼
               </span>
-              <span className="absolute left-2.5 text-[11px] font-semibold text-slate-400 pointer-events-none">
+              <span className="absolute left-2 text-[10px] font-medium text-[var(--hud-muted)] pointer-events-none">
                 ‹
               </span>
-              <span className="absolute right-2.5 text-[11px] font-semibold text-slate-400 pointer-events-none">
+              <span className="absolute right-2 text-[10px] font-medium text-[var(--hud-muted)] pointer-events-none">
                 ›
               </span>
 
               <div
                 ref={puckRef}
-                className="w-13 h-13 rounded-full border-2 pointer-events-none flex items-center justify-center bg-slate-800/90 border-white/30 text-slate-200"
+                className="w-12 h-12 rounded-full border pointer-events-none flex items-center justify-center bg-[#0b1020]/90 border-[var(--hud-cyan)] text-[var(--hud-cyan-bright)]"
                 style={{
                   transform: 'translate3d(0px, 0px, 0)',
                   willChange: 'transform',
                 }}
               >
-                <div className="w-2.5 h-2.5 rounded-full bg-current opacity-80" />
+                <div className="w-2 h-2 rounded-full bg-current opacity-85" />
               </div>
             </div>
 
@@ -443,13 +443,13 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           onInteractStation();
                         }}
                         style={{ touchAction: 'none' }}
-                        className="min-w-[88px] h-11 px-3 rounded-xl border-2 flex items-center justify-center gap-1.5 transition-transform active:scale-95 cursor-pointer bg-violet-500 text-white border-violet-200 font-bold"
+                        className="hud-btn min-w-[84px] h-[44px] px-3 flex items-center justify-center gap-1.5 cursor-pointer bg-[var(--hud-cyan)] text-[#050812] border-[var(--hud-cyan-bright)] font-bold"
                         aria-label={`Usar ${stationInteractLabel || 'terminal da estação'}`}
                       >
-                        <Store className="w-3.5 h-3.5" />
-                        <span className="text-[10px] font-bold tracking-wide leading-none">
+                        <Store className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span className="hud-label text-[10px] leading-none">
                           {stationInteractKiosk === 'lounge'
-                            ? 'CONVERSAR'
+                            ? 'FALAR'
                             : stationInteractKiosk === 'workshop'
                               ? 'OFICINA'
                               : stationInteractKiosk === 'dispatch'
@@ -475,15 +475,15 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         }}
                         onPointerCancel={() => setPedal('collectPressed', false)}
                         style={{ touchAction: 'none' }}
-                        className={`min-w-[82px] h-11 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
+                        className={`hud-btn min-w-[80px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer ${
                           pedalsUi.collect
-                            ? 'bg-cyan-400 text-slate-950 border-cyan-100 font-bold'
-                            : 'bg-cyan-500/20 text-cyan-200 border-cyan-400/60 font-semibold'
+                            ? 'hud-btn-active-cyan'
+                            : 'border-[var(--hud-border)] text-[var(--hud-cyan-bright)]'
                         }`}
                         aria-label={`Coletar ${collectLabel}`}
                       >
-                        <Pickaxe className="w-3.5 h-3.5" />
-                        <span className="text-[10px] font-bold tracking-wide leading-none">
+                        <Pickaxe className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span className="hud-label text-[10px] font-semibold leading-none">
                           COLETAR
                         </span>
                       </button>
@@ -497,11 +497,11 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleLanding();
                       }}
                       style={{ touchAction: 'none' }}
-                      className="min-w-[74px] h-10 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer bg-amber-500/90 text-slate-950 border-amber-200 font-bold"
+                      className="hud-btn min-w-[78px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] font-semibold"
                       aria-label="Entrar na nave e decolar"
                     >
-                      <ArrowUpFromLine className="w-3.5 h-3.5" />
-                      <span className="text-[10px] font-bold tracking-wide leading-none">
+                      <ArrowUpFromLine className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hud-label text-[10px] leading-none">
                         DECOLAR
                       </span>
                     </button>
@@ -514,12 +514,12 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleCharacterCamera();
                       }}
                       style={{ touchAction: 'none' }}
-                      className="min-w-[74px] h-10 px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer bg-[#090c16]/85 text-slate-100 border-white/20"
+                      className="hud-btn min-w-[78px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer text-slate-200"
                       aria-label="Alternar câmera 1ª ou 3ª pessoa"
                     >
-                      <Eye className="w-3.5 h-3.5 text-sky-400" />
-                      <span className="text-[10px] font-semibold leading-none">
-                        {characterCamera === 'third' ? '3ª PES' : '1ª PES'}
+                      <Eye className="w-3.5 h-3.5 text-[var(--hud-cyan)]" aria-hidden="true" />
+                      <span className="hud-label text-[10px] leading-none">
+                        {characterCamera === 'third' ? '3ª' : '1ª'}
                       </span>
                     </button>
 
@@ -531,15 +531,16 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleDampeners();
                       }}
                       style={{ touchAction: 'none' }}
-                      className={`min-w-[74px] h-10 px-2.5 rounded-xl border flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
+                      className={`hud-btn min-w-[78px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer ${
                         dampenersEnabled
-                          ? 'bg-emerald-500/25 text-emerald-200 border-emerald-400/50'
-                          : 'bg-[#090c16]/85 text-slate-400 border-white/15'
+                          ? 'hud-btn-active-green'
+                          : 'text-[var(--hud-muted)]'
                       }`}
                       aria-label="Inercial"
+                      aria-pressed={dampenersEnabled}
                     >
-                      <Wind className="w-3.5 h-3.5" />
-                      <span className="text-[10px] font-semibold leading-none">
+                      <Wind className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span className="hud-label text-[10px] leading-none">
                         INERCIAL
                       </span>
                     </button>
@@ -555,15 +556,16 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           onToggleJetpack();
                         }}
                         style={{ touchAction: 'none' }}
-                        className={`w-16 h-12 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                        className={`hud-btn w-16 h-12 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           jetpackEnabled
-                            ? 'bg-sky-400 text-slate-950 border-sky-200 font-bold'
-                            : 'bg-[#090c16]/85 text-slate-200 border-white/20'
+                            ? 'hud-btn-active-cyan'
+                            : 'text-slate-200'
                         }`}
                         aria-label="Jetpack"
+                        aria-pressed={jetpackEnabled}
                       >
-                        <Flame className="w-4 h-4" />
-                        <span className="text-[10px] font-semibold leading-none">
+                        <Flame className="w-4 h-4" aria-hidden="true" />
+                        <span className="hud-label text-[9px] leading-none">
                           Jetpack
                         </span>
                       </button>
@@ -581,15 +583,15 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         }}
                         onPointerCancel={() => setPedal('boostPressed', false)}
                         style={{ touchAction: 'none' }}
-                        className={`w-14 h-12 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                        className={`hud-btn w-15 h-12 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           pedalsUi.boost
-                            ? 'bg-amber-500 text-slate-950 border-amber-300'
-                            : 'bg-[#090c16]/80 text-amber-300 border-amber-400/35'
+                            ? 'hud-btn-active-amber'
+                            : 'text-[var(--hud-amber-bright)] border-[var(--hud-border-amber)]'
                         }`}
                         aria-label="Correr / Impulso"
                       >
-                        <Gauge className="w-4 h-4" />
-                        <span className="text-[10px] font-semibold leading-none">
+                        <Gauge className="w-4 h-4" aria-hidden="true" />
+                        <span className="hud-label text-[9px] leading-none">
                           Correr
                         </span>
                       </button>
@@ -609,15 +611,15 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         }}
                         onPointerCancel={() => setPedal('charDownPressed', false)}
                         style={{ touchAction: 'none' }}
-                        className={`w-16 h-14 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                        className={`hud-btn w-16 h-14 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                           pedalsUi.charDown
-                            ? 'bg-slate-200 text-slate-950 border-white'
-                            : 'bg-[#090c16]/80 text-slate-200 border-white/20'
+                            ? 'bg-slate-200 text-[#050812] border-white font-bold'
+                            : 'text-slate-200'
                         }`}
                         aria-label="Descer / Agachar"
                       >
-                        <ArrowDown className="w-4 h-4" />
-                        <span className="text-[10px] font-semibold leading-none">
+                        <ArrowDown className="w-4 h-4" aria-hidden="true" />
+                        <span className="hud-label text-[9px] leading-none">
                           {jetpackEnabled ? 'Descer' : 'Agachar'}
                         </span>
                       </button>
@@ -635,15 +637,15 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         }}
                         onPointerCancel={() => setPedal('charUpPressed', false)}
                         style={{ touchAction: 'none' }}
-                        className={`w-18 h-16 rounded-full border-2 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                        className={`w-[72px] h-[72px] rounded-full border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors hud-focus ${
                           pedalsUi.charUp
-                            ? 'bg-sky-400 text-slate-950 border-sky-200'
-                            : 'bg-[#090c16]/85 text-sky-300 border-sky-400/45'
+                            ? 'hud-btn-active-cyan'
+                            : 'bg-[#0b1020]/88 text-[var(--hud-cyan-bright)] border-[var(--hud-cyan)]'
                         }`}
                         aria-label="Pular / Subir"
                       >
-                        <ArrowUp className="w-5 h-5" />
-                        <span className="text-[11px] font-semibold leading-none">
+                        <ArrowUp className="w-5 h-5" aria-hidden="true" />
+                        <span className="hud-label text-[10px] leading-none">
                           {jetpackEnabled ? 'Subir' : 'Pular'}
                         </span>
                       </button>
@@ -652,7 +654,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                 </>
               ) : (
                 <>
-                  <div className="flex flex-col items-center gap-2.5">
+                  <div className="flex flex-col items-center gap-2">
                     {(landingState === 'landed' ||
                       landingState === 'landing' ||
                       (landingState === 'flying' && canLand)) && (
@@ -664,12 +666,12 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           onToggleLanding();
                         }}
                         style={{ touchAction: 'none' }}
-                        className={`min-w-[74px] h-11 px-2.5 rounded-xl border-2 flex items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
+                        className={`hud-btn min-w-[78px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer font-bold ${
                           landingState === 'landing'
-                            ? 'bg-rose-500/90 text-white border-rose-200 font-bold'
+                            ? 'hud-btn-danger'
                             : landingState === 'landed'
-                              ? 'bg-sky-500/90 text-slate-950 border-sky-200 font-bold'
-                              : 'bg-emerald-500/90 text-slate-950 border-emerald-200 font-bold'
+                              ? 'hud-btn-active-cyan'
+                              : 'hud-btn-active-green'
                         }`}
                         aria-label={
                           landingState === 'landing'
@@ -680,13 +682,13 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         }
                       >
                         {landingState === 'landing' ? (
-                          <X className="w-3.5 h-3.5" />
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
                         ) : landingState === 'landed' ? (
-                          <ArrowUpFromLine className="w-3.5 h-3.5" />
+                          <ArrowUpFromLine className="w-3.5 h-3.5" aria-hidden="true" />
                         ) : (
-                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                          <ArrowDownToLine className="w-3.5 h-3.5" aria-hidden="true" />
                         )}
-                        <span className="text-[10px] font-bold tracking-wide leading-none">
+                        <span className="hud-label text-[10px] leading-none">
                           {landingState === 'landing'
                             ? 'CANCELAR'
                             : landingState === 'landed'
@@ -704,16 +706,16 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         onToggleTargetLock();
                       }}
                       style={{ touchAction: 'none' }}
-                      className={`w-16 h-16 sm:w-18 sm:h-18 rounded-full border-2 flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                      className={`w-16 h-16 sm:w-[68px] sm:h-[68px] rounded-full border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors hud-focus ${
                         targetLocked
-                          ? 'bg-amber-500 text-slate-950 border-amber-200 font-bold'
-                          : 'bg-[#090c16]/85 text-amber-300 border-amber-400/50'
+                          ? 'hud-btn-active-amber'
+                          : 'bg-[#0b1020]/88 text-[var(--hud-amber-bright)] border-[var(--hud-border-amber)]'
                       }`}
                       aria-label="Travar Alvo"
                       aria-pressed={targetLocked}
                     >
-                      <LocateFixed className="w-5 h-5" />
-                      <span className="text-[10px] font-semibold leading-none text-center px-1">
+                      <LocateFixed className="w-5 h-5" aria-hidden="true" />
+                      <span className="hud-label text-[9px] leading-none">
                         {targetLocked ? 'Travado' : 'Travar'}
                       </span>
                     </button>
@@ -731,29 +733,29 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                       }}
                       onPointerCancel={() => setPedal('brakePressed', false)}
                       style={{ touchAction: 'none' }}
-                      className={`w-14 h-12 sm:w-16 sm:h-14 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                      className={`hud-btn w-15 h-12 flex flex-col items-center justify-center cursor-pointer ${
                         pedalsUi.brake
-                          ? 'bg-rose-500 text-white border-rose-300'
-                          : 'bg-[#090c16]/75 text-slate-200 border-white/15'
+                          ? 'bg-[var(--hud-red)] text-white border-[var(--hud-red-bright)] font-bold'
+                          : 'text-slate-200'
                       }`}
                       aria-label="Frear"
                     >
-                      <span className="text-[11px] font-semibold leading-none">
+                      <span className="hud-label text-[10px] leading-none">
                         Frear
                       </span>
                     </button>
                   </div>
 
-                  <div className="flex flex-col items-end gap-2.5">
+                  <div className="flex flex-col items-end gap-2">
                     {showSettingsFallback && onOpenDock && (
                       <button
                         type="button"
                         onClick={onOpenDock}
-                        className="w-10 h-10 rounded-xl bg-[#090c16]/80 border border-white/15 text-slate-200 hover:bg-slate-800/90 flex items-center justify-center transition-colors cursor-pointer"
-                        aria-label="Abrir ajustes"
-                        title="Ajustes (H)"
+                        className="hud-btn w-[44px] h-[44px] flex items-center justify-center cursor-pointer"
+                        aria-label="Abrir menu de pausa"
+                        title="Menu (Esc / H)"
                       >
-                        <Settings className="w-4 h-4" />
+                        <Settings className="w-4 h-4" aria-hidden="true" />
                       </button>
                     )}
 
@@ -770,15 +772,15 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                       }}
                       onPointerCancel={() => setPedal('boostPressed', false)}
                       style={{ touchAction: 'none' }}
-                      className={`w-16 h-14 sm:w-18 sm:h-15 rounded-2xl border flex flex-col items-center justify-center gap-0.5 transition-transform active:scale-95 cursor-pointer ${
+                      className={`hud-btn w-16 h-13 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
                         pedalsUi.boost
-                          ? 'bg-amber-500 text-slate-950 border-amber-300'
-                          : 'bg-[#090c16]/80 text-amber-300 border-amber-400/35'
+                          ? 'hud-btn-active-amber'
+                          : 'text-[var(--hud-amber-bright)] border-[var(--hud-border-amber)]'
                       }`}
                       aria-label="Turbo"
                     >
-                      <Flame className="w-4 h-4" />
-                      <span className="text-[11px] font-semibold leading-none">
+                      <Flame className="w-4 h-4" aria-hidden="true" />
+                      <span className="hud-label text-[10px] leading-none">
                         Turbo
                       </span>
                     </button>
@@ -796,15 +798,15 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                       }}
                       onPointerCancel={() => setPedal('thrustPressed', false)}
                       style={{ touchAction: 'none' }}
-                      className={`w-20 h-20 sm:w-22 sm:h-22 rounded-full border-2 flex flex-col items-center justify-center gap-1 transition-transform active:scale-95 cursor-pointer ${
+                      className={`w-[78px] h-[78px] sm:w-[84px] sm:h-[84px] rounded-full border flex flex-col items-center justify-center gap-0.5 cursor-pointer transition-colors hud-focus ${
                         pedalsUi.thrust
-                          ? 'bg-sky-400 text-slate-950 border-sky-200'
-                          : 'bg-[#090c16]/85 text-sky-300 border-sky-400/45'
+                          ? 'hud-btn-active-cyan'
+                          : 'bg-[#0b1020]/88 text-[var(--hud-cyan-bright)] border-[var(--hud-cyan)]'
                       }`}
                       aria-label="Acelerar"
                     >
-                      <Gauge className="w-5 h-5" />
-                      <span className="text-xs font-semibold leading-none">
+                      <Gauge className="w-5 h-5" aria-hidden="true" />
+                      <span className="hud-label text-[10px] leading-none">
                         Acelerar
                       </span>
                     </button>

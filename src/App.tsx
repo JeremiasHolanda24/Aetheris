@@ -232,6 +232,14 @@ export default function App() {
   const [debugEnabled, setDebugEnabledState] = useState<boolean>(() =>
     isDebugEnabled(),
   );
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+
+  const formatSaveClock = useCallback((): string => {
+    const now = new Date();
+    const hh = String(now.getHours()).padStart(2, '0');
+    const mm = String(now.getMinutes()).padStart(2, '0');
+    return `${hh}:${mm}`;
+  }, []);
 
   const showToast = useCallback(
     (toast: {
@@ -480,8 +488,37 @@ export default function App() {
   }, [dockOpen]);
 
   useEffect(() => {
-    engineRef.current?.setSimulationPaused(storeOpen);
-  }, [storeOpen]);
+    engineRef.current?.setSimulationPaused(
+      storeOpen || (dockOpen && !titleScreenOpen),
+    );
+  }, [storeOpen, dockOpen, titleScreenOpen]);
+
+  const persistSettingsNow = useCallback(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(
+          STORAGE_KEY,
+          JSON.stringify({ config, muted: isMuted, autoQuality }),
+        );
+        setLastSavedAt(formatSaveClock());
+      }
+    } catch {
+      // Ignore storage quota or private browsing errors
+    }
+  }, [config, isMuted, autoQuality, formatSaveClock]);
+
+  const handleSaveNow = useCallback(() => {
+    persistSettingsNow();
+    showToast({
+      text: 'Progresso e ajustes salvos',
+      tone: 'success',
+      durationMs: 1600,
+    });
+  }, [persistSettingsNow, showToast]);
 
   useEffect(() => {
     if (isFirstSaveEffectRef.current) {
@@ -499,16 +536,7 @@ export default function App() {
 
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
-      try {
-        if (typeof window !== 'undefined' && window.localStorage) {
-          window.localStorage.setItem(
-            STORAGE_KEY,
-            JSON.stringify({ config, muted: isMuted, autoQuality }),
-          );
-        }
-      } catch {
-        // Ignore storage quota or private browsing errors
-      }
+      persistSettingsNow();
     }, SAVE_DEBOUNCE_MS);
 
     return () => {
@@ -517,7 +545,7 @@ export default function App() {
         saveTimerRef.current = null;
       }
     };
-  }, [config, isMuted, autoQuality]);
+  }, [config, isMuted, autoQuality, persistSettingsNow]);
 
   const handleToggleTargetLock = useCallback(() => {
     setTargetLocked((prev) => {
@@ -578,11 +606,24 @@ export default function App() {
         return;
       }
       if (e.code === 'Escape') {
-        setStoreOpen(false);
-        setBackpackOpen(false);
-        setTitleControlsOpen(false);
         if (titleScreenOpen) {
+          setStoreOpen(false);
+          setBackpackOpen(false);
+          setTitleControlsOpen(false);
           setDockOpen(false);
+          setActiveSliderId(null);
+          return;
+        }
+        if (storeOpen) {
+          setStoreOpen(false);
+          return;
+        }
+        if (backpackOpen) {
+          setBackpackOpen(false);
+          return;
+        }
+        if (!benchmarkActive) {
+          setDockOpen((prev) => !prev);
           setActiveSliderId(null);
         }
         return;
@@ -616,6 +657,7 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    backpackOpen,
     benchmarkActive,
     dockOpen,
     savedSummary,
@@ -1114,6 +1156,10 @@ export default function App() {
         activeSliderId={activeSliderId}
         autoQuality={autoQuality}
         qualityLevel={telemetry.qualityLevel}
+        isTouchDevice={isTouchDevice}
+        isFullscreen={isFullscreen}
+        isMuted={isMuted}
+        lastSavedAt={lastSavedAt}
         fps={telemetry.fps}
         worstFps={telemetry.worstFps}
         cpuFrameMs={telemetry.cpuFrameMs}
@@ -1129,6 +1175,9 @@ export default function App() {
         onActiveSliderChange={setActiveSliderId}
         onToggleAutoQuality={handleToggleAutoQuality}
         onToggleDiagnostic={handleToggleDiagnostic}
+        onToggleFullscreen={handleToggleFullscreen}
+        onToggleMute={handleToggleMute}
+        onSaveNow={handleSaveNow}
         onStartBenchmark={handleStartBenchmark}
         onStartDescentBenchmark={handleStartDescentBenchmark}
         onCloseDock={handleCloseDock}

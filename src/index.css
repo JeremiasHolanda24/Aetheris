@@ -1,5 +1,38 @@
 @import "tailwindcss";
 
+:root {
+  --hud-bg: rgba(11, 16, 32, 0.88);
+  --hud-panel: rgba(11, 16, 32, 0.9);
+  --hud-panel-solid: #0b1020;
+  --hud-panel-elevated: rgba(16, 23, 44, 0.94);
+  --hud-border: rgba(56, 189, 248, 0.24);
+  --hud-border-subtle: rgba(148, 163, 184, 0.2);
+  --hud-border-amber: rgba(245, 158, 11, 0.42);
+  --hud-border-red: rgba(244, 63, 94, 0.52);
+  --hud-border-green: rgba(52, 211, 153, 0.45);
+  --hud-cyan: #38bdf8;
+  --hud-cyan-bright: #7dd3fc;
+  --hud-amber: #f59e0b;
+  --hud-amber-bright: #fcd34d;
+  --hud-red: #f43f5e;
+  --hud-red-bright: #fda4af;
+  --hud-green: #34d399;
+  --hud-text: #e2e8f0;
+  --hud-muted: #94a3b8;
+  --hud-radius: 6px;
+  --hud-touch: 44px;
+  --hud-chamfer: polygon(
+    6px 0,
+    calc(100% - 6px) 0,
+    100% 6px,
+    100% calc(100% - 6px),
+    calc(100% - 6px) 100%,
+    6px 100%,
+    0 calc(100% - 6px),
+    0 6px
+  );
+}
+
 @layer base {
   html,
   body,
@@ -10,6 +43,7 @@
     padding: 0;
     overflow: hidden;
     background-color: #05050d;
+    color: var(--hud-text);
     font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     overscroll-behavior: none;
     touch-action: none;
@@ -28,39 +62,173 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Custom sleek range input for dark aerospace dock */
+/* Technical sci-fi surfaces — solid/semitransparent dark #0b1020, zero backdrop blur on HUD */
+.hud-panel {
+  background-color: var(--hud-bg);
+  border: 1px solid var(--hud-border);
+  border-radius: var(--hud-radius);
+  color: var(--hud-text);
+}
+
+.hud-panel-subtle {
+  background-color: var(--hud-bg);
+  border: 1px solid var(--hud-border-subtle);
+  border-radius: var(--hud-radius);
+  color: var(--hud-text);
+}
+
+.hud-panel-chamfer {
+  background-color: var(--hud-panel);
+  border: 1px solid var(--hud-border);
+  clip-path: var(--hud-chamfer);
+  color: var(--hud-text);
+}
+
+/* Light backdrop blur allowed ONLY on opened modal overlays */
+.hud-modal-backdrop {
+  background-color: rgba(5, 8, 18, 0.72);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+}
+
+.hud-label {
+  font-family: "Chakra Petch", system-ui, sans-serif;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+}
+
+.hud-btn {
+  min-height: var(--hud-touch);
+  border-radius: var(--hud-radius);
+  border: 1px solid var(--hud-border-subtle);
+  background-color: var(--hud-bg);
+  color: var(--hud-text);
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.hud-btn:hover {
+  border-color: var(--hud-cyan);
+  background-color: var(--hud-panel-elevated);
+}
+
+.hud-btn-active-cyan {
+  background-color: var(--hud-cyan);
+  border-color: var(--hud-cyan-bright);
+  color: #050812;
+  font-weight: 700;
+}
+
+.hud-btn-active-amber {
+  background-color: var(--hud-amber);
+  border-color: var(--hud-amber-bright);
+  color: #050812;
+  font-weight: 700;
+}
+
+.hud-btn-active-green {
+  background-color: rgba(52, 211, 153, 0.22);
+  border-color: var(--hud-green);
+  color: #a7f3d0;
+  font-weight: 600;
+}
+
+.hud-btn-danger {
+  background-color: rgba(244, 63, 94, 0.16);
+  border-color: var(--hud-border-red);
+  color: var(--hud-red-bright);
+}
+
+.hud-btn-danger:hover {
+  background-color: rgba(244, 63, 94, 0.28);
+  border-color: var(--hud-red);
+}
+
+.hud-focus:focus-visible,
+.hud-btn:focus-visible {
+  outline: 2px solid var(--hud-cyan);
+  outline-offset: 2px;
+}
+
+/* One-shot alert flash when fuel/hull drops into warning or critical tier (no infinite loop) */
+@keyframes hud-warn-once {
+  0% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+.hud-warn-flash {
+  animation: hud-warn-once 520ms ease-out 1;
+}
+
+/* Mobile-friendly technical range slider with 44px touch target height */
 input[type="range"].flight-slider {
   -webkit-appearance: none;
   appearance: none;
-  height: 4px;
-  border-radius: 9999px;
-  background: rgba(148, 163, 184, 0.22);
+  height: 44px;
+  padding: 0;
+  margin: 0;
+  background: transparent;
   outline: none;
   cursor: pointer;
   touch-action: pan-x;
 }
 
+input[type="range"].flight-slider:focus-visible {
+  outline: 2px solid var(--hud-cyan);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+input[type="range"].flight-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.34);
+}
+
+input[type="range"].flight-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 2px;
+  background: rgba(148, 163, 184, 0.34);
+}
+
 input[type="range"].flight-slider::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;
-  width: 16px;
-  height: 16px;
-  border-radius: 9999px;
-  background: #f59e0b;
-  border: 2px solid #0b0d17;
+  width: 20px;
+  height: 20px;
+  margin-top: -8.5px;
+  border-radius: 4px;
+  background: var(--hud-amber);
+  border: 2px solid var(--hud-panel-solid);
   cursor: pointer;
-  transition: transform 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: transform 120ms ease, background-color 120ms ease;
 }
 
 input[type="range"].flight-slider::-webkit-slider-thumb:hover {
-  transform: scale(1.18);
+  transform: scale(1.1);
+  background: var(--hud-amber-bright);
 }
 
 input[type="range"].flight-slider::-moz-range-thumb {
-  width: 16px;
-  height: 16px;
-  border-radius: 9999px;
-  background: #f59e0b;
-  border: 2px solid #0b0d17;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  background: var(--hud-amber);
+  border: 2px solid var(--hud-panel-solid);
   cursor: pointer;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hud-btn,
+  .hud-warn-flash,
+  input[type="range"].flight-slider::-webkit-slider-thumb {
+    transition: none;
+    animation: none;
+  }
 }

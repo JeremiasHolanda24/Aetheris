@@ -31,13 +31,13 @@ export const SliderRow: React.FC<SliderRowProps> = ({
 
   return (
     <label
-      className={`flex flex-col gap-1.5 min-w-0 transition-opacity duration-150 ${
+      className={`flex flex-col min-w-0 transition-opacity duration-150 ${
         isOtherDragging ? 'opacity-15' : 'opacity-100'
       }`}
     >
-      <div className="flex items-center justify-between gap-2 text-xs">
+      <div className="flex items-center justify-between gap-2 text-xs leading-tight">
         <span className="text-slate-200 truncate">{label}</span>
-        <span className="font-mono-tabular text-amber-400 shrink-0">
+        <span className="font-mono-tabular text-[var(--hud-amber-bright)] font-semibold shrink-0">
           {value.toFixed(decimals)}
           {unit}
         </span>

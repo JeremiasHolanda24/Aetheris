@@ -823,12 +823,12 @@ export const OffScreenHud = React.forwardRef<
 
   const toastStyles =
     toast?.tone === 'danger'
-      ? 'bg-[#1a090d]/95 border-rose-400/60 text-rose-200'
+      ? 'bg-[#1a090d]/92 border-[var(--hud-border-red)] text-[var(--hud-red-bright)]'
       : toast?.tone === 'warn'
-        ? 'bg-[#161006]/95 border-amber-400/55 text-amber-200'
+        ? 'bg-[#161006]/92 border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)]'
         : toast?.tone === 'success'
-          ? 'bg-[#071610]/95 border-emerald-400/55 text-emerald-200'
-          : 'bg-[#090c16]/95 border-sky-400/45 text-sky-200';
+          ? 'bg-[#071610]/92 border-[var(--hud-border-green)] text-[var(--hud-green)]'
+          : 'bg-[#0b1020]/92 border-[var(--hud-border)] text-[var(--hud-cyan-bright)]';
 
   return (
     <div
@@ -1093,8 +1093,8 @@ export const OffScreenHud = React.forwardRef<
         </div>
 
         {targetLocked && (
-          <span className="mt-1 px-1.5 py-0.5 text-[9px] font-semibold tracking-wider uppercase font-mono-tabular bg-[#090c16]/85 text-amber-300 border border-amber-400/45 rounded">
-            Alvo Travado
+          <span className="mt-1 px-1.5 py-0.5 text-[9px] font-semibold hud-label bg-[#0b1020]/90 text-[var(--hud-amber-bright)] border border-[var(--hud-border-amber)] rounded-[4px]">
+            Travado
           </span>
         )}
       </div>
@@ -1415,7 +1415,7 @@ export const OffScreenHud = React.forwardRef<
       <div
         ref={collectWrapRef}
         style={{ display: 'none' }}
-        className="fixed bottom-24 sm:bottom-16 left-1/2 -translate-x-1/2 flex-col items-center gap-1.5 px-3.5 py-2 bg-[#090c16]/92 border border-white/15 rounded-lg min-w-[220px] max-w-[90vw]"
+        className="fixed bottom-24 sm:bottom-16 left-1/2 -translate-x-1/2 flex-col items-center gap-1.5 px-3.5 py-2 hud-panel min-w-[220px] max-w-[90vw]"
       >
         <span
           ref={collectTextRef}
@@ -1423,11 +1423,11 @@ export const OffScreenHud = React.forwardRef<
         >
           Segure [E] · Coletar
         </span>
-        <div className="w-full h-1.5 rounded-sm bg-slate-800 overflow-hidden">
+        <div className="w-full h-1.5 rounded-[2px] bg-slate-800 overflow-hidden">
           <div
             ref={collectBarRef}
-            className="h-full bg-cyan-400"
-            style={{ width: '0%' }}
+            className="h-full"
+            style={{ width: '0%', backgroundColor: 'var(--hud-cyan)' }}
           />
         </div>
       </div>
@@ -1436,11 +1436,11 @@ export const OffScreenHud = React.forwardRef<
       <div
         ref={stationPromptRef}
         style={{ display: 'none' }}
-        className="fixed bottom-24 sm:bottom-16 left-1/2 -translate-x-1/2 items-center gap-2 px-4 py-2 bg-[#090c16]/95 border border-violet-400/55 rounded-lg shadow-lg max-w-[92vw]"
+        className="fixed bottom-24 sm:bottom-16 left-1/2 -translate-x-1/2 items-center gap-2 px-4 py-2 hud-panel max-w-[92vw]"
       >
         <span
           ref={stationPromptTextRef}
-          className="text-xs font-semibold text-violet-200 whitespace-nowrap truncate"
+          className="text-xs font-semibold text-[var(--hud-cyan-bright)] whitespace-nowrap truncate"
         >
           [E] · Usar terminal
         </span>
@@ -1450,17 +1450,17 @@ export const OffScreenHud = React.forwardRef<
       <div
         ref={reentryBannerRef}
         style={{ visibility: 'hidden' }}
-        className="absolute top-22 left-1/2 -translate-x-1/2 px-3.5 py-1 bg-[#160b09]/90 border border-orange-400/60 rounded-lg text-center"
+        className="absolute top-22 left-1/2 -translate-x-1/2 px-3.5 py-1 bg-[#160b09]/90 border border-[var(--hud-border-amber)] rounded-[6px] text-center"
       >
-        <div className="text-[11px] font-semibold text-orange-300 font-display tracking-wider uppercase whitespace-nowrap">
+        <div className="text-[11px] font-semibold text-[var(--hud-amber-bright)] hud-label whitespace-nowrap">
           Entrada Atmosférica · Blindagem Térmica Ativa
         </div>
       </div>
 
       {/* Waypoint Captured Banner */}
       {captureFlash !== null && (
-        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-4 py-1.5 bg-[#0b0f1c]/95 border border-amber-400/50 rounded-lg text-center">
-          <div className="text-xs font-medium text-amber-300 font-display tracking-wide whitespace-nowrap">
+        <div className="absolute top-14 left-1/2 -translate-x-1/2 px-4 py-1.5 bg-[#0b1020]/92 border border-[var(--hud-border-amber)] rounded-[6px] text-center">
+          <div className="text-xs font-medium text-[var(--hud-amber-bright)] hud-label whitespace-nowrap">
             Alvo #{captureFlash} Capturado · Próximo Beacon Travado
           </div>
         </div>
@@ -1469,7 +1469,7 @@ export const OffScreenHud = React.forwardRef<
       {/* Economy / Hull / Fuel / Mission / Sonar Alert Toast Banner */}
       {toast && (
         <div
-          className={`absolute top-28 left-1/2 -translate-x-1/2 px-4 py-1.5 border rounded-lg text-center max-w-[92vw] ${toastStyles}`}
+          className={`absolute top-28 left-1/2 -translate-x-1/2 px-4 py-1.5 border rounded-[6px] text-center max-w-[92vw] ${toastStyles}`}
         >
           <div className="text-xs font-medium font-display tracking-wide whitespace-nowrap truncate flex items-center justify-center gap-1.5">
             {toast.icon === 'sonar' && (
@@ -1497,13 +1497,13 @@ export const OffScreenHud = React.forwardRef<
 
       {/* First-Time Sonar Hint (6s on initial launch) */}
       {sonarHintVisible && (
-        <div className="absolute bottom-24 sm:bottom-10 left-1/2 -translate-x-1/2 px-3.5 py-2 bg-[#090c16]/90 border border-cyan-400/40 rounded-lg max-w-[90vw] sm:max-w-md flex items-center gap-2">
+        <div className="absolute bottom-24 sm:bottom-10 left-1/2 -translate-x-1/2 px-3.5 py-2 hud-panel max-w-[90vw] sm:max-w-md flex items-center gap-2">
           <svg
             width="15"
             height="15"
             viewBox="0 0 20 20"
             fill="none"
-            className="shrink-0 text-cyan-300"
+            className="shrink-0 text-[var(--hud-cyan)]"
             aria-hidden="true"
           >
             <circle cx="10" cy="10" r="2.2" fill="currentColor" />
@@ -1514,8 +1514,8 @@ export const OffScreenHud = React.forwardRef<
               strokeLinecap="round"
             />
           </svg>
-          <span className="text-xs text-cyan-100/95 leading-snug">
-            Use o sonar (Q ou botão Sonar) para encontrar pontos de interesse e a estação.
+          <span className="text-xs text-[var(--hud-cyan-bright)] leading-snug">
+            Toque no sonar à direita (ou Q) para encontrar pontos de interesse e a estação.
           </span>
         </div>
       )}
