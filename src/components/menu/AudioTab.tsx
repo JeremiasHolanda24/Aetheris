@@ -1,6 +1,6 @@
 import React from 'react';
-import { RotateCcw, Volume2, VolumeX } from 'lucide-react';
-import { DEFAULT_CONFIG, SimulationConfig } from '../../types/simulation';
+import { Play, RotateCcw, Volume2, VolumeX } from 'lucide-react';
+import { AUDIO_VOLUME_MAX, DEFAULT_CONFIG, SimulationConfig } from '../../types/simulation';
 import { SliderRow } from './SliderRow';
 import { ToggleRow } from './ToggleRow';
 
@@ -11,6 +11,7 @@ interface AudioTabProps {
   isDraggingAny: boolean;
   onActiveSliderChange: (id: string | null) => void;
   onToggleMute: () => void;
+  onTestThruster?: (kind: 'ship' | 'jetpack') => void;
   onUpdateConfig: (updater: (prev: SimulationConfig) => SimulationConfig) => void;
 }
 
@@ -21,6 +22,7 @@ export const AudioTab: React.FC<AudioTabProps> = ({
   isDraggingAny,
   onActiveSliderChange,
   onToggleMute,
+  onTestThruster,
   onUpdateConfig,
 }) => {
   const handleResetAudio = () => {
@@ -54,8 +56,8 @@ export const AudioTab: React.FC<AudioTabProps> = ({
             <Volume2 className="w-3.5 h-3.5 text-[var(--hud-cyan)]" aria-hidden="true" />
           )}
           <span>
-            100% corresponde ao nível padrão balanceado; você pode elevar até
-            150%.
+            100% é o nível padrão; você pode elevar até {AUDIO_VOLUME_MAX * 100}%.
+            Use os botões de teste para ouvir o ajuste com o menu aberto.
           </span>
         </div>
       </div>
@@ -66,7 +68,7 @@ export const AudioTab: React.FC<AudioTabProps> = ({
           label="Volume dos propulsores da nave"
           value={Math.round(config.audio.thrusterVolume * 100)}
           min={0}
-          max={150}
+          max={AUDIO_VOLUME_MAX * 100}
           step={1}
           unit="%"
           activeSliderId={activeSliderId}
@@ -83,7 +85,7 @@ export const AudioTab: React.FC<AudioTabProps> = ({
           label="Volume do jetpack"
           value={Math.round(config.audio.jetpackVolume * 100)}
           min={0}
-          max={150}
+          max={AUDIO_VOLUME_MAX * 100}
           step={1}
           unit="%"
           activeSliderId={activeSliderId}
@@ -95,6 +97,27 @@ export const AudioTab: React.FC<AudioTabProps> = ({
             }))
           }
         />
+      </div>
+
+      <div className="flex flex-wrap gap-2">
+        <button
+          type="button"
+          onClick={() => onTestThruster?.('ship')}
+          disabled={isMuted || !onTestThruster}
+          className="hud-btn px-3 text-xs font-medium flex items-center gap-1.5 cursor-pointer text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Testar propulsor da nave</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onTestThruster?.('jetpack')}
+          disabled={isMuted || !onTestThruster}
+          className="hud-btn px-3 text-xs font-medium flex items-center gap-1.5 cursor-pointer text-slate-200 disabled:opacity-40 disabled:cursor-not-allowed"
+        >
+          <Play className="w-3.5 h-3.5" aria-hidden="true" />
+          <span>Testar jetpack</span>
+        </button>
       </div>
 
       <div

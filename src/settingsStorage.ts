@@ -1,4 +1,5 @@
 import {
+  AUDIO_VOLUME_MAX,
   CameraMode,
   CharacterCameraMode,
   DEFAULT_CONFIG,
@@ -122,10 +123,10 @@ export function createInitialConfig(isTouch: boolean): SimulationConfig {
 
     if (isRecord(rawConfig.audio)) {
       const a = rawConfig.audio;
-      if (isFiniteNum(a.thrusterVolume) && a.thrusterVolume >= 0 && a.thrusterVolume <= 1.5) {
+      if (isFiniteNum(a.thrusterVolume) && a.thrusterVolume >= 0 && a.thrusterVolume <= AUDIO_VOLUME_MAX) {
         base.audio.thrusterVolume = a.thrusterVolume;
       }
-      if (isFiniteNum(a.jetpackVolume) && a.jetpackVolume >= 0 && a.jetpackVolume <= 1.5) {
+      if (isFiniteNum(a.jetpackVolume) && a.jetpackVolume >= 0 && a.jetpackVolume <= AUDIO_VOLUME_MAX) {
         base.audio.jetpackVolume = a.jetpackVolume;
       }
     }

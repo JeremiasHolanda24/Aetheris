@@ -897,6 +897,10 @@ export class FlightEngine {
     this.soundEngine.setMuted(muted);
   }
 
+  public playThrusterTest(kind: 'ship' | 'jetpack'): void {
+    this.soundEngine.playThrusterTest(kind === 'jetpack');
+  }
+
   public setAutoQuality(enabled: boolean): void {
     this.qualityScaler.setEnabled(enabled);
   }

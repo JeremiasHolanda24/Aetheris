@@ -555,6 +555,10 @@ export default function App() {
     });
   }, []);
 
+  const handleTestThruster = useCallback((kind: 'ship' | 'jetpack') => {
+    engineRef.current?.playThrusterTest(kind);
+  }, []);
+
   const handleToggleMute = useCallback(() => {
     setIsMuted((prev) => {
       const next = !prev;
@@ -1177,6 +1181,7 @@ export default function App() {
         onToggleDiagnostic={handleToggleDiagnostic}
         onToggleFullscreen={handleToggleFullscreen}
         onToggleMute={handleToggleMute}
+        onTestThruster={handleTestThruster}
         onSaveNow={handleSaveNow}
         onStartBenchmark={handleStartBenchmark}
         onStartDescentBenchmark={handleStartDescentBenchmark}

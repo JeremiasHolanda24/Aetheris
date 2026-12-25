@@ -70,6 +70,7 @@ export interface PauseMenuProps {
   onToggleDiagnostic: (key: keyof DiagnosticFlags) => void;
   onToggleFullscreen?: () => void;
   onToggleMute?: () => void;
+  onTestThruster?: (kind: 'ship' | 'jetpack') => void;
   onSaveNow?: () => void;
   onStartBenchmark: () => void;
   onStartDescentBenchmark: () => void;
@@ -126,6 +127,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
     onToggleDiagnostic,
     onToggleFullscreen,
     onToggleMute,
+    onTestThruster,
     onSaveNow,
     onStartBenchmark,
     onStartDescentBenchmark,
@@ -289,6 +291,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
                   isDraggingAny={isDraggingAny}
                   onActiveSliderChange={onActiveSliderChange}
                   onToggleMute={onToggleMute ?? (() => {})}
+                  onTestThruster={onTestThruster}
                   onUpdateConfig={onUpdateConfig}
                 />
               )}
