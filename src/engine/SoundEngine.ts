@@ -31,8 +31,12 @@ const THRUSTER_MID_GAIN_JETPACK = 1.1;
 const THRUSTER_BUS_LIMITER_THRESHOLD = -10; // dB
 const THRUSTER_BUS_LIMITER_RATIO = 3;
 
+// Ajuste de nível: o que antes era 300% no slider é o novo 100% (padrão).
+// Aplicado ao ganho final dos propulsores (inclusive o teto de ganho).
+const THRUSTER_LEVEL_TRIM = 3;
+
 // Os sliders aplicam o multiplicador DEPOIS de todos os limites de ganho.
-const THRUSTER_VOLUME_MAX = AUDIO_VOLUME_MAX; // 300%
+const THRUSTER_VOLUME_MAX = AUDIO_VOLUME_MAX; // 200%
 
 // Teste sonoro (botões "Testar" nos ajustes)
 const THRUSTER_TEST_POWER = 0.8;
@@ -199,7 +203,7 @@ export class SoundEngine {
     isBoosting: boolean,
     isJetpack: boolean,
   ): number {
-    return isJetpack
+    const raw = isJetpack
       ? Math.min(
           THRUSTER_JETPACK_MAX_GAIN,
           THRUSTER_JETPACK_BASE_GAIN + p * THRUSTER_JETPACK_THRUST_GAIN,
@@ -210,6 +214,7 @@ export class SoundEngine {
             p * THRUSTER_SHIP_THRUST_GAIN +
             (isBoosting ? THRUSTER_SHIP_BOOST_GAIN : 0),
         );
+    return raw * THRUSTER_LEVEL_TRIM;
   }
 
   /**
