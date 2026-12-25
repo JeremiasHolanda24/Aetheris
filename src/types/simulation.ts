@@ -90,9 +90,12 @@ export interface FloraParams {
   density: number;  // default 1 (0..1.5)
 }
 
+/** Multiplicador máximo dos sliders de volume dos propulsores (300%). */
+export const AUDIO_VOLUME_MAX = 3;
+
 export interface AudioParams {
-  thrusterVolume: number; // 0..1.5 (default 1.0)
-  jetpackVolume: number;  // 0..1.5 (default 1.0)
+  thrusterVolume: number; // 0..AUDIO_VOLUME_MAX (default 1.0)
+  jetpackVolume: number;  // 0..AUDIO_VOLUME_MAX (default 1.0)
 }
 
 export interface DiagnosticFlags {

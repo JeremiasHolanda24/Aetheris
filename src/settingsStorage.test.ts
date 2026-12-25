@@ -46,7 +46,7 @@ describe('settingsStorage.ts', () => {
         config: {
           ship: { maxSpeed: 'bad' },
           flora: { density: 99 },
-          audio: { thrusterVolume: 2.5, jetpackVolume: -0.2 },
+          audio: { thrusterVolume: 4.5, jetpackVolume: -0.2 },
           cameraMode: 'invalid',
         },
         muted: 'yes',
