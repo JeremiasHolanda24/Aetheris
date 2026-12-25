@@ -8,9 +8,12 @@ import {
   DescentRunKey,
   DiagnosticFlags,
   HorizonHudState,
+  LockedTargetHudState,
   OffScreenIndicatorState,
   PlayerMode,
   PoiHudMarkerState,
+  ScannerHudState,
+  ScannerMode,
   SonarHudState,
   StationIndicatorState,
   StationInteractPrompt,
@@ -297,16 +300,31 @@ export interface FlightEngineCallbacks {
   ) => void;
   onSonarHudFrame?: (sonar: SonarHudState) => void;
   onCollectHudFrame?: (state: CollectHudState) => void;
+  onLockedTargetFrame?: (target: LockedTargetHudState) => void;
+  onTargetLockChange?: (locked: boolean) => void;
+  onScannerHudFrame?: (state: ScannerHudState) => void;
+  onScannerModeChange?: (mode: ScannerMode) => void;
   onHudToast?: (toast: {
     text: string;
     tone: 'info' | 'warn' | 'danger' | 'success';
     durationMs?: number;
     icon?: 'sonar';
   }) => void;
+  onCompassFrame?: (
+    headingDeg: number,
+    stationAngle: number,
+    stationActive: boolean,
+    shipAngle: number,
+    shipActive: boolean,
+    beaconAngle: number,
+    beaconActive: boolean,
+    missionAngle: number,
+    missionActive: boolean,
+  ) => void;
   onHorizonFrame?: (horizon: HorizonHudState) => void;
   onReentryFrame?: (intensity: number, hideGlow: boolean) => void;
   onWaypointCaptured: (count: number) => void;
-  onHitmarker?: (kind: 'beacon' | 'terrain') => void;
+  onHitmarker?: (kind: 'beacon' | 'terrain' | 'drone') => void;
   onContextLostChange: (lost: boolean) => void;
   onBenchmarkProgress?: (progress: BenchmarkProgress | null) => void;
   onBenchmarkComplete?: (results: BenchmarkStepResult[]) => void;

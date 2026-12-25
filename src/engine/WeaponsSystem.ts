@@ -54,9 +54,16 @@ export interface WeaponsStepParams {
   shipQuat: THREE.Quaternion;
   shipVelocityLen: number;
   beaconPos: THREE.Vector3;
+  lockTargetPos?: THREE.Vector3;
   planetManager: PlanetTerrainManager;
   onBeaconHit: () => void;
-  onHitmarker?: (kind: 'beacon' | 'terrain') => void;
+  onHitmarker?: (kind: 'beacon' | 'terrain' | 'drone') => void;
+  checkDroneHit?: (
+    prevPos: THREE.Vector3,
+    currPos: THREE.Vector3,
+    hitPosOut: THREE.Vector3,
+  ) => 'none' | 'hit' | 'destroyed';
+  onDroneDestroyed?: (worldPos: THREE.Vector3) => void;
 }
 
 /**
@@ -205,15 +212,16 @@ export class WeaponsSystem {
 
       // Guided homing trajectory when Target Lock is active
       if (params.targetLocked) {
-        _toTarget.subVectors(beaconPos, bolt.pos);
+        const homingPos = params.lockTargetPos ?? beaconPos;
+        _toTarget.subVectors(homingPos, bolt.pos);
         const dist = _toTarget.length();
-        if (dist > 1 && dist < 340) {
+        if (dist > 1 && dist < 480) {
           _toTarget.divideScalar(dist);
           const boltSpeed = bolt.vel.length();
           _boltVel.copy(bolt.vel).divideScalar(Math.max(boltSpeed, 0.001));
           if (_boltVel.dot(_toTarget) > 0.15) {
             _boltVel
-              .lerp(_toTarget, THREE.MathUtils.clamp(dt * 7.5, 0, 1))
+              .lerp(_toTarget, THREE.MathUtils.clamp(dt * 8.5, 0, 1))
               .normalize();
             bolt.vel.copy(_boltVel).multiplyScalar(boltSpeed);
             _aimPoint.copy(bolt.pos).add(_boltVel);
@@ -243,6 +251,22 @@ export class WeaponsSystem {
         params.onHitmarker?.('beacon');
         params.onBeaconHit();
         continue;
+      }
+
+      if (params.checkDroneHit) {
+        const droneRes = params.checkDroneHit(bolt.prevPos, bolt.pos, _closestPt);
+        if (droneRes !== 'none') {
+          bolt.active = false;
+          bolt.mesh.visible = false;
+          if (droneRes === 'destroyed') {
+            this.spawnBurst(_closestPt, 0xf97316, 13, _zeroVec, 0.42, 0.96);
+            params.onDroneDestroyed?.(_closestPt);
+          } else {
+            this.spawnBurst(_closestPt, 0xfb7185, 6.2, _zeroVec, 0.22, 0.9);
+          }
+          params.onHitmarker?.('drone');
+          continue;
+        }
       }
 
       // Check planet surface collision

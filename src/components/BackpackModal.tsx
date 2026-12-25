@@ -73,7 +73,13 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
 
     return (
       <div
-        className="fixed inset-0 z-40 flex items-center justify-center bg-[#05050d]/85 p-3 sm:p-5"
+        className="fixed inset-0 z-40 flex items-center justify-center hud-modal-backdrop p-3 sm:p-5"
+        style={{
+          paddingLeft: 'max(0.75rem, env(safe-area-inset-left))',
+          paddingRight: 'max(0.75rem, env(safe-area-inset-right))',
+          paddingTop: 'max(0.75rem, env(safe-area-inset-top))',
+          paddingBottom: 'max(0.75rem, env(safe-area-inset-bottom))',
+        }}
         role="dialog"
         aria-modal="true"
         aria-label="Mochila e Carga da Nave"
@@ -81,146 +87,151 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <div className="w-full max-w-lg max-h-[88dvh] overflow-y-auto bg-[#090c16] border border-white/15 rounded-xl p-4 sm:p-5 shadow-2xl text-slate-100">
+        <div className="w-full max-w-lg max-h-[88dvh] overflow-y-auto hud-panel bg-[#0b1020]/94 p-4 sm:p-5 text-[var(--hud-text)]">
           {/* Header */}
-          <div className="flex items-center justify-between gap-3 pb-3 border-b border-white/10">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-400/35 flex items-center justify-center text-amber-300">
-                <Backpack className="w-4 h-4" />
+          <div className="flex items-center justify-between gap-3 pb-3 border-b border-[var(--hud-border-subtle)]">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-10 h-10 rounded-[6px] bg-[var(--hud-amber)]/15 border border-[var(--hud-border-amber)] flex items-center justify-center text-[var(--hud-amber-bright)] shrink-0">
+                <Backpack className="w-4 h-4" aria-hidden="true" />
               </div>
-              <div>
-                <h2 className="font-display text-sm sm:text-base font-semibold text-slate-100 leading-tight">
+              <div className="min-w-0">
+                <h2 className="hud-label text-sm sm:text-base font-bold text-slate-100 leading-tight truncate">
                   Mochila &amp; Carga
                 </h2>
-                <p className="text-[11px] text-slate-400 font-mono-tabular">
+                <p className="text-[11px] text-[var(--hud-muted)] font-mono-tabular">
                   {player.inventoryCount} / {player.inventoryCapacity} itens armazenados
                 </p>
               </div>
             </div>
 
-            <div className="flex items-center gap-2">
-              <div className="px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-400/30 flex items-center gap-1.5 text-xs font-mono-tabular">
-                <Coins className="w-3.5 h-3.5 text-amber-400" />
-                <span className="font-semibold text-amber-300">
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="min-h-[36px] px-2.5 py-1 rounded-[6px] bg-[#0b1020] border border-[var(--hud-border-amber)] flex items-center gap-1.5 text-xs font-mono-tabular">
+                <Coins className="w-3.5 h-3.5 text-[var(--hud-amber)]" aria-hidden="true" />
+                <span className="font-semibold text-[var(--hud-amber-bright)]">
                   {player.credits}
                 </span>
-                <span className="text-slate-400 text-[11px]">
+                <span className="text-[var(--hud-muted)] text-[11px] hidden sm:inline">
                   {CURRENCY_NAME}
                 </span>
               </div>
               <button
                 type="button"
                 onClick={onClose}
-                className="w-8 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/10 text-slate-300 hover:text-white flex items-center justify-center transition-colors cursor-pointer"
+                className="hud-btn w-[44px] h-[44px] flex items-center justify-center text-slate-200 cursor-pointer"
                 aria-label="Fechar mochila"
                 title="Fechar (B)"
               >
-                <X className="w-4 h-4" />
+                <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
           </div>
 
           {/* Capacity progress bar */}
           <div className="mt-3">
-            <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 mb-1">
+            <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[var(--hud-muted)] mb-1">
               <span>Capacidade da mochila</span>
               <span
                 className={
                   player.inventoryCount >= player.inventoryCapacity
-                    ? 'text-amber-300 font-semibold'
+                    ? 'text-[var(--hud-amber-bright)] font-semibold'
                     : 'text-slate-300'
                 }
               >
                 {player.inventoryCount}/{player.inventoryCapacity}
               </span>
             </div>
-            <div className="w-full h-2 rounded-sm bg-slate-800 overflow-hidden">
+            <div className="w-full h-2 rounded-[2px] bg-slate-400/20 overflow-hidden">
               <div
-                className={`h-full transition-[width] duration-150 ${
-                  player.inventoryCount >= player.inventoryCapacity
-                    ? 'bg-amber-400'
-                    : 'bg-sky-400'
-                }`}
-                style={{ width: `${capacityPct}%` }}
+                className="h-full transition-[width] duration-150"
+                style={{
+                  width: `${capacityPct}%`,
+                  backgroundColor:
+                    player.inventoryCount >= player.inventoryCapacity
+                      ? 'var(--hud-amber)'
+                      : 'var(--hud-cyan)',
+                }}
               />
             </div>
           </div>
 
           {/* Ship Fuel & Hull Maintenance */}
           <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <div className="bg-slate-900/80 border border-white/10 rounded-lg p-3 flex flex-col gap-2">
+            <div className="hud-panel-subtle p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                  <Fuel className="w-3.5 h-3.5 text-cyan-400" />
+                  <Fuel className="w-3.5 h-3.5 text-[var(--hud-cyan)]" aria-hidden="true" />
                   <span>Combustível</span>
                 </span>
-                <span className="font-mono-tabular text-cyan-300 font-semibold">
+                <span className="font-mono-tabular text-[var(--hud-cyan-bright)] font-semibold">
                   {fuelPct}%
                   {player.reserveMode && (
-                    <span className="ml-1 text-[10px] text-rose-400">
+                    <span className="ml-1 text-[10px] text-[var(--hud-red-bright)]">
                       RESERVA
                     </span>
                   )}
                 </span>
               </div>
-              <div className="w-full h-2 rounded-sm bg-slate-800 overflow-hidden">
+              <div className="w-full h-2 rounded-[2px] bg-slate-400/20 overflow-hidden">
                 <div
-                  className={`h-full ${
-                    player.reserveMode
-                      ? 'bg-rose-500'
+                  className="h-full"
+                  style={{
+                    width: `${fuelPct}%`,
+                    backgroundColor: player.reserveMode
+                      ? 'var(--hud-red)'
                       : fuelPct < 25
-                        ? 'bg-amber-400'
-                        : 'bg-cyan-400'
-                  }`}
-                  style={{ width: `${fuelPct}%` }}
+                        ? 'var(--hud-amber)'
+                        : 'var(--hud-cyan)',
+                  }}
                 />
               </div>
               <button
                 type="button"
                 disabled={!canUseCrystal}
                 onClick={onUseCrystal}
-                className="w-full px-2.5 py-1.5 text-[11px] font-medium rounded-md border bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border-cyan-400/35 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                className="hud-btn w-full px-3 text-xs font-medium border-[var(--hud-border)] text-[var(--hud-cyan-bright)] disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 cursor-pointer"
                 title={
                   canRefuelContext
                     ? 'Consumir 1 Cristal Etéreo para recarregar combustível'
                     : 'Disponível na nave ou com a nave pousada'
                 }
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>Usar cristal (+{CRYSTAL_FUEL_REFILL})</span>
               </button>
             </div>
 
-            <div className="bg-slate-900/80 border border-white/10 rounded-lg p-3 flex flex-col gap-2">
+            <div className="hud-panel-subtle p-3 flex flex-col gap-2">
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-medium text-slate-200">
-                  <Shield className="w-3.5 h-3.5 text-emerald-400" />
+                  <Shield className="w-3.5 h-3.5 text-[var(--hud-green)]" aria-hidden="true" />
                   <span>Casco da Nave</span>
                 </span>
-                <span className="font-mono-tabular text-emerald-300 font-semibold">
+                <span className="font-mono-tabular text-[var(--hud-green)] font-semibold">
                   {hullPct}%
                 </span>
               </div>
-              <div className="w-full h-2 rounded-sm bg-slate-800 overflow-hidden">
+              <div className="w-full h-2 rounded-[2px] bg-slate-400/20 overflow-hidden">
                 <div
-                  className={`h-full ${
-                    hullPct < 35
-                      ? 'bg-rose-500'
-                      : hullPct < 65
-                        ? 'bg-amber-400'
-                        : 'bg-emerald-400'
-                  }`}
-                  style={{ width: `${hullPct}%` }}
+                  className="h-full"
+                  style={{
+                    width: `${hullPct}%`,
+                    backgroundColor:
+                      hullPct < 35
+                        ? 'var(--hud-red)'
+                        : hullPct < 65
+                          ? 'var(--hud-amber)'
+                          : 'var(--hud-green)',
+                  }}
                 />
               </div>
               <button
                 type="button"
                 disabled={!canRepairHull}
                 onClick={onRepairHull}
-                className="w-full px-2.5 py-1.5 text-[11px] font-medium rounded-md border bg-orange-500/15 hover:bg-orange-500/25 text-orange-200 border-orange-400/35 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                className="hud-btn w-full px-3 text-xs font-medium border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 cursor-pointer"
                 title="Consumir 1 Sucata Metálica para reparar o casco"
               >
-                <Wrench className="w-3.5 h-3.5" />
+                <Wrench className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>Reparar casco (+{SCRAP_HULL_REPAIR})</span>
               </button>
             </div>
@@ -235,11 +246,11 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
               return (
                 <div
                   key={id}
-                  className="bg-slate-900/65 border border-white/10 rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                  className="hud-panel-subtle px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
-                      className="w-3 h-3 rounded-sm shrink-0 border border-white/20"
+                      className="w-3 h-3 rounded-[2px] shrink-0 border border-white/25"
                       style={{ backgroundColor: def.color }}
                     />
                     <div className="min-w-0">
@@ -247,25 +258,25 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
                         <span className="text-xs sm:text-sm font-medium text-slate-100 truncate">
                           {def.name}
                         </span>
-                        <span className="text-[11px] font-mono-tabular text-slate-400">
+                        <span className="text-[11px] font-mono-tabular text-[var(--hud-muted)]">
                           {def.baseValue} cr/un
                         </span>
                       </div>
-                      <p className="text-[11px] text-slate-400 truncate max-w-[260px]">
+                      <p className="text-[11px] text-[var(--hud-muted)] truncate max-w-[260px]">
                         {def.description}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <span className="px-2 py-0.5 rounded bg-slate-950 border border-white/10 text-xs font-mono-tabular text-slate-100 min-w-[34px] text-center">
+                    <span className="min-h-[36px] px-2.5 rounded-[6px] bg-[#070a14] border border-[var(--hud-border-subtle)] text-xs font-mono-tabular text-slate-100 min-w-[38px] flex items-center justify-center">
                       {count}
                     </span>
                     <button
                       type="button"
                       disabled={count <= 0}
                       onClick={() => onSellResource(id, 1)}
-                      className="px-2 py-1 text-[11px] font-medium rounded-md border bg-slate-800 hover:bg-slate-700 text-slate-200 border-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                      className="hud-btn px-3 text-xs font-medium disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                     >
                       Vender 1
                     </button>
@@ -273,7 +284,7 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
                       type="button"
                       disabled={count <= 0}
                       onClick={() => onSellResource(id)}
-                      className="px-2 py-1 text-[11px] font-medium rounded-md border bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/35 disabled:opacity-35 disabled:cursor-not-allowed transition-colors font-mono-tabular cursor-pointer"
+                      className="hud-btn px-3 text-xs font-semibold border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] disabled:opacity-35 disabled:cursor-not-allowed font-mono-tabular cursor-pointer"
                     >
                       +{stackValue}
                     </button>
@@ -284,10 +295,10 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
           </div>
 
           {/* Footer */}
-          <div className="mt-4 pt-3 border-t border-white/10 flex items-center justify-between gap-3">
-            <span className="text-xs text-slate-400 font-mono-tabular">
+          <div className="mt-4 pt-3 border-t border-[var(--hud-border-subtle)] flex flex-wrap items-center justify-between gap-3">
+            <span className="text-xs text-[var(--hud-muted)] font-mono-tabular">
               Valor da carga:{' '}
-              <strong className="text-amber-300 font-semibold">
+              <strong className="text-[var(--hud-amber-bright)] font-semibold">
                 {totalSellValue} {CURRENCY_NAME}
               </strong>
             </span>
@@ -295,9 +306,9 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
               type="button"
               disabled={player.inventoryCount <= 0}
               onClick={onSellAll}
-              className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5 cursor-pointer"
+              className="hud-btn hud-btn-active-amber px-4 text-xs hud-label disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
             >
-              <Coins className="w-3.5 h-3.5" />
+              <Coins className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
               <span>Vender tudo (+{totalSellValue})</span>
             </button>
           </div>

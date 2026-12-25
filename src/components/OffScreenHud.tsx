@@ -3,8 +3,10 @@ import {
   CollectHudState,
   HorizonHudState,
   HudToastMessage,
+  LockedTargetHudState,
   OffScreenIndicatorState,
   PoiHudMarkerState,
+  ScannerHudState,
   SonarHudState,
   StationIndicatorState,
   StationInteractPrompt,
@@ -18,15 +20,17 @@ export interface OffScreenHudHandle {
   updateMissionMarker: (
     marker: OffScreenIndicatorState & { label: string },
   ) => void;
+  updateLockedTarget: (target: LockedTargetHudState) => void;
   updateSonarMarkers: (
     markers: readonly PoiHudMarkerState[],
     alpha: number,
   ) => void;
   updateSonarHud: (sonar: SonarHudState) => void;
   updateCollectHud: (collect: CollectHudState) => void;
+  updateScannerHud: (scanner: ScannerHudState) => void;
   updateHorizon: (horizon: HorizonHudState) => void;
   updateReentry: (intensity: number, hideGlow?: boolean) => void;
-  flashHitmarker: (kind: 'beacon' | 'terrain') => void;
+  flashHitmarker: (kind: 'beacon' | 'terrain' | 'drone') => void;
 }
 
 interface OffScreenHudProps {
@@ -169,6 +173,36 @@ export const OffScreenHud = React.forwardRef<
   const collectWrapRef = useRef<HTMLDivElement | null>(null);
   const collectTextRef = useRef<HTMLSpanElement | null>(null);
   const collectBarRef = useRef<HTMLDivElement | null>(null);
+
+  const lockWrapRef = useRef<HTMLDivElement | null>(null);
+  const lockBoxRef = useRef<HTMLDivElement | null>(null);
+  const lockLabelRef = useRef<HTMLSpanElement | null>(null);
+  const lockCacheRef = useRef({
+    visible: false,
+    rx: -99999,
+    ry: -99999,
+    kind: '' as LockedTargetHudState['kind'] | '',
+    text: '',
+    lastTextMs: 0,
+  });
+
+  const scannerWrapRef = useRef<HTMLDivElement | null>(null);
+  const scannerBadgeRef = useRef<HTMLSpanElement | null>(null);
+  const scannerTitleRef = useRef<HTMLSpanElement | null>(null);
+  const scannerMetaRef = useRef<HTMLSpanElement | null>(null);
+  const scannerBarWrapRef = useRef<HTMLDivElement | null>(null);
+  const scannerBarRef = useRef<HTMLDivElement | null>(null);
+  const scannerHintRef = useRef<HTMLSpanElement | null>(null);
+  const scannerCacheRef = useRef({
+    visible: false,
+    hasTarget: false,
+    mode: '',
+    title: '',
+    meta: '',
+    hint: '',
+    barVisible: false,
+    widthBucket: -1,
+  });
 
   const hitmarkerRef = useRef<SVGSVGElement | null>(null);
   const hitTimerRef = useRef<number | null>(null);
@@ -729,10 +763,11 @@ export const OffScreenHud = React.forwardRef<
       barEl.style.width = `${pct}%`;
     },
 
-    flashHitmarker: (kind: 'beacon' | 'terrain') => {
+    flashHitmarker: (kind: 'beacon' | 'terrain' | 'drone') => {
       const el = hitmarkerRef.current;
       if (!el) return;
-      el.style.color = kind === 'beacon' ? '#facc15' : '#38bdf8';
+      el.style.color =
+        kind === 'beacon' ? '#facc15' : kind === 'drone' ? '#fb7185' : '#38bdf8';
       el.style.opacity = '1';
       el.style.transform = 'scale(1.12)';
 
@@ -817,6 +852,162 @@ export const OffScreenHud = React.forwardRef<
           bannerEl.style.visibility = showBanner ? 'visible' : 'hidden';
           lastReentryBannerVisibleRef.current = showBanner;
         }
+      }
+    },
+
+    updateLockedTarget: (target: LockedTargetHudState) => {
+      const wrap = lockWrapRef.current;
+      const box = lockBoxRef.current;
+      const label = lockLabelRef.current;
+      if (!wrap || !box || !label) return;
+      const cache = lockCacheRef.current;
+
+      if (!target.active || target.kind === 'none') {
+        if (cache.visible) {
+          wrap.style.visibility = 'hidden';
+          cache.visible = false;
+        }
+        return;
+      }
+
+      if (!cache.visible) {
+        wrap.style.visibility = 'visible';
+        cache.visible = true;
+        cache.rx = -99999;
+        cache.ry = -99999;
+        cache.kind = '';
+        cache.text = '';
+      }
+
+      const rx = Math.round(target.x);
+      const ry = Math.round(target.y);
+      if (cache.rx !== rx || cache.ry !== ry) {
+        wrap.style.transform = `translate3d(${rx}px, ${ry}px, 0) translate(-50%, -50%)`;
+        cache.rx = rx;
+        cache.ry = ry;
+      }
+
+      if (cache.kind !== target.kind) {
+        const isDrone = target.kind === 'drone';
+        box.style.borderColor = isDrone ? '#fb7185' : '#fbbf24';
+        label.style.color = isDrone ? '#fda4af' : '#fcd34d';
+        label.style.borderColor = isDrone
+          ? 'rgba(251,113,133,0.6)'
+          : 'rgba(251,191,36,0.55)';
+        cache.kind = target.kind;
+      }
+
+      const nowMs = performance.now();
+      if (nowMs - cache.lastTextMs > 90 || !cache.text) {
+        const nextText = `${target.label} · ${formatDist(target.distance)}`;
+        if (nextText !== cache.text) {
+          label.textContent = nextText;
+          cache.text = nextText;
+        }
+        cache.lastTextMs = nowMs;
+      }
+    },
+
+    updateScannerHud: (scanner: ScannerHudState) => {
+      const wrap = scannerWrapRef.current;
+      const badge = scannerBadgeRef.current;
+      const title = scannerTitleRef.current;
+      const meta = scannerMetaRef.current;
+      const barWrap = scannerBarWrapRef.current;
+      const bar = scannerBarRef.current;
+      const hint = scannerHintRef.current;
+      if (!wrap || !badge || !title || !meta || !barWrap || !bar || !hint) {
+        return;
+      }
+      const cache = scannerCacheRef.current;
+
+      if (!scanner.visible) {
+        if (cache.visible) {
+          wrap.style.display = 'none';
+          cache.visible = false;
+        }
+        return;
+      }
+
+      if (!cache.visible) {
+        wrap.style.display = 'flex';
+        cache.visible = true;
+      }
+
+      const isScan = scanner.mode === 'scan';
+      if (cache.mode !== scanner.mode) {
+        const accent = isScan ? '#38bdf8' : '#f59e0b';
+        badge.textContent = isScan ? 'SCAN' : 'COLETA';
+        badge.style.color = isScan ? '#7dd3fc' : '#fcd34d';
+        badge.style.borderColor = isScan
+          ? 'rgba(56,189,248,0.5)'
+          : 'rgba(245,158,11,0.55)';
+        bar.style.backgroundColor = accent;
+        cache.mode = scanner.mode;
+      }
+
+      const nextTitle = scanner.hasTarget
+        ? scanner.targetLabel
+        : isScan
+          ? 'Aponte para analisar'
+          : 'Aponte para coletar';
+      if (cache.title !== nextTitle) {
+        title.textContent = nextTitle;
+        title.style.color = scanner.hasTarget ? '#f1f5f9' : '#94a3b8';
+        cache.title = nextTitle;
+      }
+
+      let nextMeta = '';
+      if (scanner.hasTarget) {
+        const distTxt = `${Math.round(scanner.distance)}m`;
+        if (isScan) {
+          nextMeta = scanner.alreadyScanned
+            ? `${scanner.targetCategory} · Catalogado · ${distTxt}`
+            : `${scanner.targetCategory} · Novo (+${scanner.scanReward} cr) · ${distTxt}`;
+        } else {
+          nextMeta = scanner.inventoryFull
+            ? `Mochila cheia · ${distTxt}`
+            : `${scanner.targetCategory} · ${scanner.harvestResourceLabel} · ${distTxt}`;
+        }
+      }
+      if (cache.meta !== nextMeta) {
+        meta.textContent = nextMeta;
+        meta.style.display = nextMeta ? 'block' : 'none';
+        meta.style.color = scanner.inventoryFull
+          ? '#fbbf24'
+          : isScan && scanner.hasTarget && !scanner.alreadyScanned
+            ? '#7dd3fc'
+            : '#94a3b8';
+        cache.meta = nextMeta;
+      }
+
+      const showBar = scanner.active || (scanner.hasTarget && scanner.progress > 0);
+      if (cache.barVisible !== showBar) {
+        barWrap.style.display = showBar ? 'block' : 'none';
+        cache.barVisible = showBar;
+      }
+      if (showBar) {
+        const pct = Math.round(Math.max(0, Math.min(1, scanner.progress)) * 100);
+        if (cache.widthBucket !== pct) {
+          bar.style.width = `${pct}%`;
+          cache.widthBucket = pct;
+        }
+      } else {
+        cache.widthBucket = -1;
+      }
+
+      const nextHint = scanner.hasTarget
+        ? isScan
+          ? '[E] Escanear · [F] Coleta'
+          : scanner.inventoryFull
+            ? 'Esvazie a mochila · [F] Scan'
+            : '[E] Coletar · [F] Scan'
+        : isScan
+          ? 'Modo Análise · [F] Coleta'
+          : 'Modo Coleta · [F] Scan';
+      if (cache.hint !== nextHint) {
+        hint.textContent = nextHint;
+        cache.hint = nextHint;
       }
     },
   }));
@@ -1047,9 +1238,6 @@ export const OffScreenHud = React.forwardRef<
         className="fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 flex flex-col items-center justify-center"
       >
         <div className="relative flex items-center justify-center">
-          {targetLocked && (
-            <div className="absolute w-11 h-11 border border-amber-400/80 rotate-45 pointer-events-none" />
-          )}
           <svg
             width="48"
             height="48"
@@ -1091,12 +1279,31 @@ export const OffScreenHud = React.forwardRef<
             />
           </svg>
         </div>
+      </div>
 
-        {targetLocked && (
-          <span className="mt-1 px-1.5 py-0.5 text-[9px] font-semibold hud-label bg-[#0b1020]/90 text-[var(--hud-amber-bright)] border border-[var(--hud-border-amber)] rounded-[4px]">
-            Travado
-          </span>
-        )}
+      {/* Dynamic World-Projected Locked Target Reticle (Drone / Beacon) */}
+      <div
+        ref={lockWrapRef}
+        aria-hidden="true"
+        style={{
+          visibility: 'hidden',
+          transform: 'translate3d(-200px, -200px, 0) translate(-50%, -50%)',
+          willChange: 'transform',
+          contain: 'layout style',
+          backfaceVisibility: 'hidden',
+        }}
+        className="absolute left-0 top-0 flex flex-col items-center pointer-events-none"
+      >
+        <div
+          ref={lockBoxRef}
+          className="w-10 h-10 border-2 border-amber-400 rotate-45 flex items-center justify-center"
+        />
+        <span
+          ref={lockLabelRef}
+          className="mt-2.5 px-1.5 py-0.5 text-[10px] font-semibold leading-none font-mono-tabular bg-[#05050d]/92 border border-amber-400/60 text-amber-300 rounded whitespace-nowrap"
+        >
+          Alvo · 0m
+        </span>
       </div>
 
       {/* Off-Screen Arrow Indicator (Beacon) */}
@@ -1430,6 +1637,50 @@ export const OffScreenHud = React.forwardRef<
             style={{ width: '0%', backgroundColor: 'var(--hud-cyan)' }}
           />
         </div>
+      </div>
+
+      {/* 1st-Person Handheld Scanner Readout Panel (direct-DOM) */}
+      <div
+        ref={scannerWrapRef}
+        style={{ display: 'none' }}
+        className="fixed bottom-24 sm:bottom-16 left-1/2 -translate-x-1/2 flex-col gap-1 px-3.5 py-2 hud-panel min-w-[230px] max-w-[90vw]"
+      >
+        <div className="flex items-center gap-2">
+          <span
+            ref={scannerBadgeRef}
+            className="px-1.5 py-0.5 text-[9px] font-bold hud-label border rounded-[4px] border-sky-400/50 text-sky-300 shrink-0"
+          >
+            SCAN
+          </span>
+          <span
+            ref={scannerTitleRef}
+            className="text-xs font-semibold text-slate-100 whitespace-nowrap truncate"
+          >
+            Aponte para analisar
+          </span>
+        </div>
+        <span
+          ref={scannerMetaRef}
+          style={{ display: 'none' }}
+          className="text-[11px] font-mono-tabular text-slate-400 whitespace-nowrap truncate"
+        />
+        <div
+          ref={scannerBarWrapRef}
+          style={{ display: 'none' }}
+          className="w-full h-1.5 rounded-[2px] bg-slate-800 overflow-hidden mt-0.5"
+        >
+          <div
+            ref={scannerBarRef}
+            className="h-full"
+            style={{ width: '0%', backgroundColor: '#38bdf8' }}
+          />
+        </div>
+        <span
+          ref={scannerHintRef}
+          className="text-[10px] text-slate-400 whitespace-nowrap"
+        >
+          Modo Análise · [F] Coleta
+        </span>
       </div>
 
       {/* Contextual Station Kiosk Interact Prompt (direct-DOM) */}

@@ -28,8 +28,10 @@ import {
   BIOME_FLORA_TABLE,
   COS_32_DEG,
   COS_8_DEG,
+  FLORA_SPECIES_META,
   FloraGroupRecord,
   FloraHarvestQuery,
+  FloraScanQuery,
   FloraStats,
   GeneratedGroup,
   GROUP_CACHE_LIMIT,
@@ -51,11 +53,94 @@ import {
 import {
   buildSimpleTreeLodGeometry,
   buildSpeciesGeometry,
+  buildTreeImpostorGeometry,
   createFloraMaterial,
 } from './floraMeshes';
 import { generateFloraGroupData } from './floraGeneration';
 
-export type { FloraHarvestQuery, FloraStats, TreeCollider };
+export type { FloraHarvestQuery, FloraScanQuery, FloraStats, TreeCollider };
+
+export const FLORA_CELL_STRIDE = 16384;
+export const MAX_STREAMED_CELLS = 900;
+
+export function makeFloraCellKey(
+  faceIdx: number,
+  i: number,
+  j: number,
+): number {
+  return (faceIdx * FLORA_CELL_STRIDE + j) * FLORA_CELL_STRIDE + i;
+}
+
+interface FloraCellEntry {
+  key: number;
+  cx: number;
+  cy: number;
+  cz: number;
+  angRadius: number;
+  group: FloraGroupRecord | null;
+}
+
+const _capT1 = new THREE.Vector3();
+const _capT2 = new THREE.Vector3();
+const _capSample = new THREE.Vector3();
+const _invS0 = new THREE.Vector3();
+const _invSu = new THREE.Vector3();
+const _invSv = new THREE.Vector3();
+const _invRes = new THREE.Vector3();
+const _uvOut = { u: 0, v: 0 };
+
+function evalFaceDir(
+  face: (typeof CUBE_FACES)[number],
+  u: number,
+  v: number,
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  const p = spherifyCubePoint(
+    face.normal[0] + u * face.uAxis[0] + v * face.vAxis[0],
+    face.normal[1] + u * face.uAxis[1] + v * face.vAxis[1],
+    face.normal[2] + u * face.uAxis[2] + v * face.vAxis[2],
+  );
+  return out.set(p.nx, p.ny, p.nz).normalize();
+}
+
+function projectDirToFaceUV(
+  face: (typeof CUBE_FACES)[number],
+  dir: THREE.Vector3,
+  out: { u: number; v: number },
+): boolean {
+  const dn =
+    dir.x * face.normal[0] + dir.y * face.normal[1] + dir.z * face.normal[2];
+  if (dn <= 0.05) return false;
+  const du =
+    dir.x * face.uAxis[0] + dir.y * face.uAxis[1] + dir.z * face.uAxis[2];
+  const dv =
+    dir.x * face.vAxis[0] + dir.y * face.vAxis[1] + dir.z * face.vAxis[2];
+
+  let u = THREE.MathUtils.clamp(du / dn, -1.25, 1.25);
+  let v = THREE.MathUtils.clamp(dv / dn, -1.25, 1.25);
+  const eps = 1e-3;
+  const invEps = 1 / eps;
+  for (let iter = 0; iter < 3; iter++) {
+    evalFaceDir(face, u, v, _invS0);
+    evalFaceDir(face, u + eps, v, _invSu);
+    evalFaceDir(face, u, v + eps, _invSv);
+    _invSu.sub(_invS0).multiplyScalar(invEps);
+    _invSv.sub(_invS0).multiplyScalar(invEps);
+    _invRes.subVectors(_invS0, dir);
+    const j00 = _invSu.dot(_invSu);
+    const j01 = _invSu.dot(_invSv);
+    const j11 = _invSv.dot(_invSv);
+    const det = j00 * j11 - j01 * j01;
+    if (Math.abs(det) < 1e-12) break;
+    const rhs0 = -_invSu.dot(_invRes);
+    const rhs1 = -_invSv.dot(_invRes);
+    u = THREE.MathUtils.clamp(u + (rhs0 * j11 - rhs1 * j01) / det, -1.25, 1.25);
+    v = THREE.MathUtils.clamp(v + (j00 * rhs1 - j01 * rhs0) / det, -1.25, 1.25);
+  }
+  out.u = u;
+  out.v = v;
+  return true;
+}
 
 /**
  * Deterministic Cube-Sphere procedural horde-based flora system with lazy
@@ -72,11 +157,14 @@ export class FloraManager {
   private readonly uSunDir = { value: new THREE.Vector3(0.58, 0.71, 0.4) };
   private readonly uTreeFadeStart = { value: 230 * 0.82 };
   private readonly uTreeFadeEnd = { value: 230 };
+  private readonly uTreeLod2FadeStart = { value: 390 * 0.78 };
+  private readonly uTreeLod2FadeEnd = { value: 390 };
   private readonly uSmallFadeStart = { value: 150 * 0.82 };
   private readonly uSmallFadeEnd = { value: 150 };
   private readonly uSnowParams = { value: new THREE.Vector2(360, 1 / 28) };
 
   private readonly treeMat: THREE.MeshLambertMaterial;
+  private readonly treeImpostorMat: THREE.MeshLambertMaterial;
   private readonly smallPlantMat: THREE.MeshLambertMaterial;
   private readonly rockMat: THREE.MeshLambertMaterial;
   private readonly mushroomMat: THREE.MeshLambertMaterial;
@@ -88,27 +176,28 @@ export class FloraManager {
     SPECIES_LIST.length * VARIANTS_PER_SPECIES,
   );
 
-  // Simplified merged opaque LOD1/LOD2 meshes per tree species [0..2]
+  // Simplified merged opaque LOD1 meshes per tree species [0..2]
   private readonly treeLod1Meshes: THREE.InstancedMesh[] = [];
   private readonly treeLod1Capacities: number[] = [];
   private readonly treeLod1Counts = new Int32Array(3);
+
+  // Ultra-lightweight opaque cross-silhouette LOD2 impostors per tree species [0..2]
+  private readonly treeLod2Meshes: THREE.InstancedMesh[] = [];
+  private readonly treeLod2Capacities: number[] = [];
+  private readonly treeLod2Counts = new Int32Array(3);
 
   private readonly allMeshes: THREE.InstancedMesh[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly meshHeights: number[] = [];
   private readonly speciesMaxHeights = new Float32Array(SPECIES_LIST.length);
 
-  // Cube-sphere cell grid & group registry (at most 1 group per cell, built incrementally under 2ms budget)
+  // Sparse LRU cube-sphere cell registry (O(1) memory even at 50,000+ m planet radius)
   private cachedPlanetSig = '';
   private cachedPlanetRadius = -1;
   private cellGridN = 0;
-  private cellCount = 0;
-  private cellCenters = new Float32Array(0);
-  private cellAngRadii = new Float32Array(0);
-  private cellGroups: (FloraGroupRecord | null)[] = [];
-  private registryCellCursor = 0;
-  private registryReady = false;
-  private registryBuildMaxR = 24;
+  private readonly cellCache = new Map<number, FloraCellEntry>();
+  private readonly localCellsScratch: FloraCellEntry[] = [];
+  private streamCellsPending = false;
   private registryDensitySqrt = 1;
   private maxGroupRadius = 24;
   private registryInvalidated = true;
@@ -133,6 +222,7 @@ export class FloraManager {
     SPECIES_LIST.length * VARIANTS_PER_SPECIES,
   );
   private readonly treeLod1Dirty = new Uint8Array(3);
+  private readonly treeLod2Dirty = new Uint8Array(3);
   private readonly speciesSigs = new Uint32Array(SPECIES_LIST.length);
   private readonly prevSpeciesSigs = new Uint32Array(SPECIES_LIST.length);
   private readonly speciesDirty = new Uint8Array(SPECIES_LIST.length);
@@ -242,6 +332,21 @@ export class FloraManager {
       uHorizonFogColor: options.horizonFogColor,
       uHorizonFogParams: options.horizonFogParams,
     });
+    this.treeImpostorMat = createFloraMaterial({
+      cacheKey: 'flora-tree-impostor',
+      windAmplitude: 0,
+      doubleSide: true,
+      snowEnabled: true,
+      snowMinH: 0.1,
+      uTime: this.uTime,
+      uWind: this.uWind,
+      uSunDir: this.uSunDir,
+      uFadeStart: this.uTreeLod2FadeStart,
+      uFadeEnd: this.uTreeLod2FadeEnd,
+      uSnowParams: this.uSnowParams,
+      uHorizonFogColor: options.horizonFogColor,
+      uHorizonFogParams: options.horizonFogParams,
+    });
     this.smallPlantMat = createFloraMaterial({
       cacheKey: 'flora-small',
       windAmplitude: 0.07,
@@ -328,9 +433,8 @@ export class FloraManager {
       }
 
       if (spec.category === 'tree') {
-        const lodGeo = buildSimpleTreeLodGeometry(
-          spec.id as 'conifer' | 'broadleaf' | 'palm',
-        );
+        const treeId = spec.id as 'conifer' | 'broadleaf' | 'palm';
+        const lodGeo = buildSimpleTreeLodGeometry(treeId);
         const lodCapacity = this.isMobileOrSoftware ? 3500 : 8000;
         const lod1Mesh = new THREE.InstancedMesh(lodGeo, mat, lodCapacity);
         lod1Mesh.frustumCulled = false;
@@ -346,6 +450,27 @@ export class FloraManager {
         this.treeLod1Meshes.push(lod1Mesh);
         this.treeLod1Capacities.push(lodCapacity);
         this.allMeshes.push(lod1Mesh);
+
+        const impGeo = buildTreeImpostorGeometry(treeId);
+        const impCapacity = this.isMobileOrSoftware ? 2800 : 6000;
+        const lod2Mesh = new THREE.InstancedMesh(
+          impGeo,
+          this.treeImpostorMat,
+          impCapacity,
+        );
+        lod2Mesh.frustumCulled = false;
+        lod2Mesh.castShadow = false;
+        lod2Mesh.receiveShadow = false;
+        lod2Mesh.count = 0;
+        lod2Mesh.visible = false;
+        lod2Mesh.userData.perfTag = 'flora';
+        lod2Mesh.setColorAt(0, _instColor.setHex(0xffffff));
+
+        this.scene.add(lod2Mesh);
+        this.geometries.push(impGeo);
+        this.treeLod2Meshes.push(lod2Mesh);
+        this.treeLod2Capacities.push(impCapacity);
+        this.allMeshes.push(lod2Mesh);
       }
       this.speciesMaxHeights[s] = spMaxH * 1.25;
     }
@@ -420,13 +545,14 @@ export class FloraManager {
 
   public invalidate(): void {
     this.groupCache.clear();
+    this.cellCache.clear();
+    this.localCellsScratch.length = 0;
     this.genQueue.length = 0;
     this.queuedSet.clear();
     this.visibleGroups.length = 0;
     this.activeCellList.length = 0;
     this.registryInvalidated = true;
-    this.registryReady = false;
-    this.registryCellCursor = 0;
+    this.streamCellsPending = false;
     this.lastFillSignature = 0;
     this.timeSinceFill = 99;
     this.prewarmCompletedForSpot = false;
@@ -440,6 +566,7 @@ export class FloraManager {
     }
     this.primaryDirty.fill(0);
     this.treeLod1Dirty.fill(0);
+    this.treeLod2Dirty.fill(0);
     this.prevSpeciesSigs.fill(0);
     this.lastFillGlobalSig = 0;
     this.hasPendingUploads = false;
@@ -451,274 +578,386 @@ export class FloraManager {
     this.wasVisible = false;
   }
 
-  private stepGroupRegistry(
-    planetManager: PlanetTerrainManager,
+  private syncPlanetGrid(
     planet: PlanetParams,
     userDensityFactor: number,
-    budgetStartMs: number,
   ): boolean {
     const sig = `${planet.planetRadius}|${planet.noiseScale}|${planet.maxHeight}|${planet.seaLevel}`;
-    if (this.registryInvalidated || sig !== this.cachedPlanetSig) {
-      this.cachedPlanetSig = sig;
-      this.cachedPlanetRadius = planet.planetRadius;
-      this.registryInvalidated = false;
-
-      const n = Math.max(8, Math.round((planet.planetRadius * (Math.PI * 0.5)) / 32));
-      this.cellGridN = n;
-      this.cellCount = 6 * n * n;
-      this.cellCenters = new Float32Array(this.cellCount * 3);
-      this.cellAngRadii = new Float32Array(this.cellCount);
-      this.cellGroups = new Array<FloraGroupRecord | null>(this.cellCount).fill(null);
-      this.registryCellCursor = 0;
-      this.registryReady = false;
-      this.registryBuildMaxR = 24;
-      this.registryDensitySqrt = Math.sqrt(Math.max(0.05, userDensityFactor));
-      this.lastUserDensity = userDensityFactor;
-      this.groupCache.clear();
-      this.genQueue.length = 0;
-      this.queuedSet.clear();
-      this.visibleGroups.length = 0;
-      this.lastFillSignature = 0;
-    }
-
-    if (this.registryReady) {
+    if (!this.registryInvalidated && sig === this.cachedPlanetSig) {
       return false;
     }
+    this.cachedPlanetSig = sig;
+    this.cachedPlanetRadius = planet.planetRadius;
+    this.registryInvalidated = false;
 
+    const rawN = Math.max(
+      8,
+      Math.round((planet.planetRadius * (Math.PI * 0.5)) / 32),
+    );
+    this.cellGridN = Math.min(rawN, FLORA_CELL_STRIDE - 1);
+    this.cellCache.clear();
+    this.localCellsScratch.length = 0;
+    this.streamCellsPending = true;
+    this.maxGroupRadius = 24;
+    this.registryDensitySqrt = Math.sqrt(Math.max(0.05, userDensityFactor));
+    this.lastUserDensity = userDensityFactor;
+    this.groupCache.clear();
+    this.genQueue.length = 0;
+    this.queuedSet.clear();
+    this.visibleGroups.length = 0;
+    this.lastFillSignature = 0;
+    this.prewarmCompletedForSpot = false;
+    return true;
+  }
+
+  private setCachedCell(key: number, entry: FloraCellEntry): void {
+    if (this.cellCache.has(key)) {
+      this.cellCache.delete(key);
+    }
+    this.cellCache.set(key, entry);
+    while (this.cellCache.size > MAX_STREAMED_CELLS) {
+      const oldest = this.cellCache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cellCache.delete(oldest);
+    }
+  }
+
+  private buildCellEntry(
+    f: number,
+    i: number,
+    j: number,
+    key: number,
+    planetManager: PlanetTerrainManager,
+    planet: PlanetParams,
+  ): FloraCellEntry {
     const n = this.cellGridN;
-    const perFace = n * n;
     const step = 2 / n;
     const safeMaxH = Math.max(planet.maxHeight, 0.001);
     const densitySqrt = this.registryDensitySqrt;
-    let processed = 0;
+    const face = CUBE_FACES[f];
 
-    while (this.registryCellCursor < this.cellCount) {
-      const cellIdx = this.registryCellCursor;
-      const f = Math.floor(cellIdx / perFace);
-      const rem = cellIdx - f * perFace;
-      const j = Math.floor(rem / n);
-      const i = rem - j * n;
-      const face = CUBE_FACES[f];
+    const v0 = -1 + j * step;
+    const v1 = v0 + step;
+    const vMid = v0 + step * 0.5;
+    const u0 = -1 + i * step;
+    const u1 = u0 + step;
+    const uMid = u0 + step * 0.5;
 
-      const v0 = -1 + j * step;
-      const v1 = v0 + step;
-      const vMid = v0 + step * 0.5;
-      const u0 = -1 + i * step;
-      const u1 = u0 + step;
-      const uMid = u0 + step * 0.5;
+    const c = spherifyCubePoint(
+      face.normal[0] + uMid * face.uAxis[0] + vMid * face.vAxis[0],
+      face.normal[1] + uMid * face.uAxis[1] + vMid * face.vAxis[1],
+      face.normal[2] + uMid * face.uAxis[2] + vMid * face.vAxis[2],
+    );
+    const cLen = Math.hypot(c.nx, c.ny, c.nz) || 1;
+    const cx = c.nx / cLen;
+    const cy = c.ny / cLen;
+    const cz = c.nz / cLen;
 
-      const c = spherifyCubePoint(
-        face.normal[0] + uMid * face.uAxis[0] + vMid * face.vAxis[0],
-        face.normal[1] + uMid * face.uAxis[1] + vMid * face.vAxis[1],
-        face.normal[2] + uMid * face.uAxis[2] + vMid * face.vAxis[2],
-      );
-      const cLen = Math.hypot(c.nx, c.ny, c.nz) || 1;
-      const cx = c.nx / cLen;
-      const cy = c.ny / cLen;
-      const cz = c.nz / cLen;
-
-      this.cellCenters[cellIdx * 3] = cx;
-      this.cellCenters[cellIdx * 3 + 1] = cy;
-      this.cellCenters[cellIdx * 3 + 2] = cz;
-
-      let maxAng = 0;
-      for (let cv = 0; cv < 2; cv++) {
-        const vc = cv === 0 ? v0 : v1;
-        for (let cu = 0; cu < 2; cu++) {
-          const uc = cu === 0 ? u0 : u1;
-          const p = spherifyCubePoint(
-            face.normal[0] + uc * face.uAxis[0] + vc * face.vAxis[0],
-            face.normal[1] + uc * face.uAxis[1] + vc * face.vAxis[1],
-            face.normal[2] + uc * face.uAxis[2] + vc * face.vAxis[2],
-          );
-          const dot = THREE.MathUtils.clamp(
-            cx * p.nx + cy * p.ny + cz * p.nz,
-            -1,
-            1,
-          );
-          const ang = Math.acos(dot);
-          if (ang > maxAng) maxAng = ang;
-        }
-      }
-      this.cellAngRadii[cellIdx] = maxAng;
-
-      const seed = hashCell(f, i, j, SEED_FIXA);
-      const rng = mulberry32(seed ^ 0x13579bdf);
-      const u = u0 + rng() * step;
-      const v = v0 + rng() * step;
-
-      const gp = spherifyCubePoint(
-        face.normal[0] + u * face.uAxis[0] + v * face.vAxis[0],
-        face.normal[1] + u * face.uAxis[1] + v * face.vAxis[1],
-        face.normal[2] + u * face.uAxis[2] + v * face.vAxis[2],
-      );
-      _candDir.set(gp.nx, gp.ny, gp.nz).normalize();
-
-      const rawH = getPlanetTerrainHeight(
-        _candDir.x,
-        _candDir.y,
-        _candDir.z,
-        planet.planetRadius,
-        planet.noiseScale,
-        planet.maxHeight,
-      );
-      const rawNorm = THREE.MathUtils.clamp(rawH / safeMaxH, -1, 1);
-      sampleBiome(
-        _candDir.x,
-        _candDir.y,
-        _candDir.z,
-        rawNorm,
-        planet.seaLevel,
-        _biomeSample,
-      );
-
-      const biome = _biomeSample.biome;
-      const profile = BIOME_FLORA_TABLE[biome];
-
-      if (
-        biome !== 'ocean' &&
-        profile.density > 0 &&
-        profile.entries.length > 0
-      ) {
-        const patchNoise = simplex3(
-          _candDir.x * 5 + 17,
-          _candDir.y * 5,
-          _candDir.z * 5,
+    let maxAng = 0;
+    for (let cv = 0; cv < 2; cv++) {
+      const vc = cv === 0 ? v0 : v1;
+      for (let cu = 0; cu < 2; cu++) {
+        const uc = cu === 0 ? u0 : u1;
+        const p = spherifyCubePoint(
+          face.normal[0] + uc * face.uAxis[0] + vc * face.vAxis[0],
+          face.normal[1] + uc * face.uAxis[1] + vc * face.vAxis[1],
+          face.normal[2] + uc * face.uAxis[2] + vc * face.vAxis[2],
         );
-        const patchMask = THREE.MathUtils.lerp(
-          0.15,
+        const dot = THREE.MathUtils.clamp(
+          cx * p.nx + cy * p.ny + cz * p.nz,
+          -1,
           1,
-          smoothstep(-0.2, 0.4, patchNoise),
         );
-        if (rng() <= (profile.density / MAX_BIOME_DENSITY) * patchMask) {
-          planetManager.getSurfaceNormalAt(
-            _candDir.x,
-            _candDir.y,
-            _candDir.z,
-            _candNormal,
-          );
-          const seedCosSlope = _candNormal.dot(_candDir);
-          if (seedCosSlope >= COS_32_DEG) {
-            let eligibleCount = 0;
-            let totalWeight = 0;
+        const ang = Math.acos(dot);
+        if (ang > maxAng) maxAng = ang;
+      }
+    }
 
-            for (let e = 0; e < profile.entries.length; e++) {
-              const entry = profile.entries[e];
-              if (entry.minT !== undefined && _biomeSample.T <= entry.minT) {
-                continue;
-              }
-              if (
-                entry.maxRawNorm !== undefined &&
-                rawNorm >= entry.maxRawNorm
-              ) {
-                continue;
-              }
+    let group: FloraGroupRecord | null = null;
+    const seed = hashCell(f, i, j, SEED_FIXA);
+    const rng = mulberry32(seed ^ 0x13579bdf);
+    const u = u0 + rng() * step;
+    const v = v0 + rng() * step;
 
-              const spIdx = SPECIES_INDEX[entry.species];
-              const spec = SPECIES_LIST[spIdx];
-              const grp = SPECIES_GROUP_SPEC[spec.id];
-              if (seedCosSlope < grp.slopeLimitCos) continue;
-              if (
-                rawNorm <= planet.seaLevel + spec.minAboveSea ||
-                rawNorm >= spec.maxRawNorm
-              ) {
-                continue;
-              }
+    const gp = spherifyCubePoint(
+      face.normal[0] + u * face.uAxis[0] + v * face.vAxis[0],
+      face.normal[1] + u * face.uAxis[1] + v * face.vAxis[1],
+      face.normal[2] + u * face.uAxis[2] + v * face.vAxis[2],
+    );
+    _candDir.set(gp.nx, gp.ny, gp.nz).normalize();
 
-              _eligibleIndices[eligibleCount] = spIdx;
-              _eligibleWeights[eligibleCount] = entry.weight;
-              _eligibleMaxNorm[eligibleCount] =
-                entry.maxRawNorm !== undefined
-                  ? Math.min(spec.maxRawNorm, entry.maxRawNorm)
-                  : spec.maxRawNorm;
-              totalWeight += entry.weight;
-              eligibleCount++;
+    const rawH = getPlanetTerrainHeight(
+      _candDir.x,
+      _candDir.y,
+      _candDir.z,
+      planet.planetRadius,
+      planet.noiseScale,
+      planet.maxHeight,
+    );
+    const rawNorm = THREE.MathUtils.clamp(rawH / safeMaxH, -1, 1);
+    sampleBiome(
+      _candDir.x,
+      _candDir.y,
+      _candDir.z,
+      rawNorm,
+      planet.seaLevel,
+      _biomeSample,
+    );
+
+    const biome = _biomeSample.biome;
+    const profile = BIOME_FLORA_TABLE[biome];
+
+    if (
+      biome !== 'ocean' &&
+      profile.density > 0 &&
+      profile.entries.length > 0
+    ) {
+      const patchNoise = simplex3(
+        _candDir.x * 5 + 17,
+        _candDir.y * 5,
+        _candDir.z * 5,
+      );
+      const patchMask = THREE.MathUtils.lerp(
+        0.15,
+        1,
+        smoothstep(-0.2, 0.4, patchNoise),
+      );
+      if (rng() <= (profile.density / MAX_BIOME_DENSITY) * patchMask) {
+        planetManager.getSurfaceNormalAt(
+          _candDir.x,
+          _candDir.y,
+          _candDir.z,
+          _candNormal,
+        );
+        const seedCosSlope = _candNormal.dot(_candDir);
+        if (seedCosSlope >= COS_32_DEG) {
+          let eligibleCount = 0;
+          let totalWeight = 0;
+
+          for (let e = 0; e < profile.entries.length; e++) {
+            const entry = profile.entries[e];
+            if (entry.minT !== undefined && _biomeSample.T <= entry.minT) {
+              continue;
+            }
+            if (
+              entry.maxRawNorm !== undefined &&
+              rawNorm >= entry.maxRawNorm
+            ) {
+              continue;
             }
 
-            if (eligibleCount > 0 && totalWeight > 0) {
-              let pick = rng() * totalWeight;
-              let chosenSpIdx = _eligibleIndices[0];
-              let maxAllowedNorm = _eligibleMaxNorm[0];
-              for (let e = 0; e < eligibleCount; e++) {
-                pick -= _eligibleWeights[e];
-                if (pick <= 0) {
-                  chosenSpIdx = _eligibleIndices[e];
-                  maxAllowedNorm = _eligibleMaxNorm[e];
-                  break;
-                }
-              }
+            const spIdx = SPECIES_INDEX[entry.species];
+            const spec = SPECIES_LIST[spIdx];
+            const grp = SPECIES_GROUP_SPEC[spec.id];
+            if (seedCosSlope < grp.slopeLimitCos) continue;
+            if (
+              rawNorm <= planet.seaLevel + spec.minAboveSea ||
+              rawNorm >= spec.maxRawNorm
+            ) {
+              continue;
+            }
 
-              const chosenId = SPECIES_LIST[chosenSpIdx].id;
-              const grpSpec = SPECIES_GROUP_SPEC[chosenId];
-              const baseCount =
-                grpSpec.minCount +
-                Math.floor(rng() * (grpSpec.maxCount - grpSpec.minCount + 1));
-              const baseRadius = Math.sqrt(
-                (baseCount * grpSpec.areaPerMember) / Math.PI,
+            _eligibleIndices[eligibleCount] = spIdx;
+            _eligibleWeights[eligibleCount] = entry.weight;
+            _eligibleMaxNorm[eligibleCount] =
+              entry.maxRawNorm !== undefined
+                ? Math.min(spec.maxRawNorm, entry.maxRawNorm)
+                : spec.maxRawNorm;
+            totalWeight += entry.weight;
+            eligibleCount++;
+          }
+
+          if (eligibleCount > 0 && totalWeight > 0) {
+            let pick = rng() * totalWeight;
+            let chosenSpIdx = _eligibleIndices[0];
+            let maxAllowedNorm = _eligibleMaxNorm[0];
+            for (let e = 0; e < eligibleCount; e++) {
+              pick -= _eligibleWeights[e];
+              if (pick <= 0) {
+                chosenSpIdx = _eligibleIndices[e];
+                maxAllowedNorm = _eligibleMaxNorm[e];
+                break;
+              }
+            }
+
+            const chosenId = SPECIES_LIST[chosenSpIdx].id;
+            const grpSpec = SPECIES_GROUP_SPEC[chosenId];
+            const baseCount =
+              grpSpec.minCount +
+              Math.floor(rng() * (grpSpec.maxCount - grpSpec.minCount + 1));
+            const baseRadius = Math.sqrt(
+              (baseCount * grpSpec.areaPerMember) / Math.PI,
+            );
+            const radius = baseRadius * densitySqrt;
+            if (radius > this.maxGroupRadius) {
+              this.maxGroupRadius = radius;
+            }
+
+            if (chosenId === 'mushroom') {
+              _baseTintColor.setHex(
+                biome === 'grassland'
+                  ? rng() < 0.5
+                    ? 0xf472b6
+                    : 0x38bdf8
+                  : rng() < 0.5
+                    ? 0x22d3ee
+                    : 0xe879f9,
               );
-              const radius = baseRadius * densitySqrt;
-              if (radius > this.registryBuildMaxR) {
-                this.registryBuildMaxR = radius;
-              }
-
-              if (chosenId === 'mushroom') {
-                _baseTintColor.setHex(
-                  biome === 'grassland'
-                    ? rng() < 0.5
-                      ? 0xf472b6
-                      : 0x38bdf8
-                    : rng() < 0.5
-                      ? 0x22d3ee
-                      : 0xe879f9,
-                );
-              } else {
-                _baseTintColor.setHex(profile.foliageHex);
-              }
-
-              planetManager.getMeshPointAtCubeUV(f, u, v, _meshPt);
-              const mLen = _meshPt.length() || 1;
-
-              this.cellGroups[cellIdx] = {
-                id: cellIdx,
-                cellIdx,
-                faceIdx: f,
-                u,
-                v,
-                cx: _meshPt.x,
-                cy: _meshPt.y,
-                cz: _meshPt.z,
-                nx: _meshPt.x / mLen,
-                ny: _meshPt.y / mLen,
-                nz: _meshPt.z / mLen,
-                speciesIdx: chosenSpIdx,
-                tintR: _baseTintColor.r,
-                tintG: _baseTintColor.g,
-                tintB: _baseTintColor.b,
-                baseCount,
-                baseRadius,
-                radius,
-                seed,
-                maxAllowedNorm,
-                lodState: -1,
-                priorityScore: 0,
-              };
+            } else {
+              _baseTintColor.setHex(profile.foliageHex);
             }
+
+            planetManager.getMeshPointAtCubeUV(f, u, v, _meshPt);
+            const mLen = _meshPt.length() || 1;
+
+            group = {
+              id: key,
+              cellIdx: key,
+              faceIdx: f,
+              u,
+              v,
+              cx: _meshPt.x,
+              cy: _meshPt.y,
+              cz: _meshPt.z,
+              nx: _meshPt.x / mLen,
+              ny: _meshPt.y / mLen,
+              nz: _meshPt.z / mLen,
+              speciesIdx: chosenSpIdx,
+              tintR: _baseTintColor.r,
+              tintG: _baseTintColor.g,
+              tintB: _baseTintColor.b,
+              baseCount,
+              baseRadius,
+              radius,
+              seed,
+              maxAllowedNorm,
+              lodState: -1,
+              priorityScore: 0,
+            };
           }
         }
       }
+    }
 
-      this.registryCellCursor++;
-      processed++;
-      if (processed >= 1 && performance.now() - budgetStartMs >= TIME_BUDGET_MS) {
-        break;
+    return { key, cx, cy, cz, angRadius: maxAng, group };
+  }
+
+  private collectLocalCells(
+    targetDir: THREE.Vector3,
+    baseAngle: number,
+    planetManager: PlanetTerrainManager,
+    planet: PlanetParams,
+    budgetStartMs: number,
+    budgetMs: number,
+    outEntries: FloraCellEntry[],
+  ): { builtAny: boolean; missingRemaining: boolean } {
+    outEntries.length = 0;
+    const n = this.cellGridN;
+    if (n <= 0) return { builtAny: false, missingRemaining: false };
+
+    const sinA = Math.sin(Math.min(Math.PI * 0.5, baseAngle));
+    const cosA = Math.cos(Math.min(Math.PI * 0.5, baseAngle));
+
+    if (Math.abs(targetDir.y) < 0.9) {
+      _capT1.set(0, 1, 0);
+    } else {
+      _capT1.set(1, 0, 0);
+    }
+    _capT1.crossVectors(_capT1, targetDir).normalize();
+    _capT2.crossVectors(targetDir, _capT1).normalize();
+
+    const scanFullFace = baseAngle >= 0.55 || n <= 12;
+    let builtAny = false;
+    let missingRemaining = false;
+
+    for (let f = 0; f < CUBE_FACES.length; f++) {
+      let iMin = 0;
+      let iMax = n - 1;
+      let jMin = 0;
+      let jMax = n - 1;
+
+      if (!scanFullFace) {
+        const face = CUBE_FACES[f];
+        let minU = Infinity;
+        let maxU = -Infinity;
+        let minV = Infinity;
+        let maxV = -Infinity;
+        let hitCount = 0;
+
+        if (projectDirToFaceUV(face, targetDir, _uvOut)) {
+          if (_uvOut.u < minU) minU = _uvOut.u;
+          if (_uvOut.u > maxU) maxU = _uvOut.u;
+          if (_uvOut.v < minV) minV = _uvOut.v;
+          if (_uvOut.v > maxV) maxV = _uvOut.v;
+          hitCount++;
+        }
+
+        for (let s = 0; s < 8; s++) {
+          const ang = s * (Math.PI * 0.25);
+          const ca = Math.cos(ang);
+          const sa = Math.sin(ang);
+          _capSample
+            .copy(targetDir)
+            .multiplyScalar(cosA)
+            .addScaledVector(_capT1, ca * sinA)
+            .addScaledVector(_capT2, sa * sinA)
+            .normalize();
+          if (projectDirToFaceUV(face, _capSample, _uvOut)) {
+            if (_uvOut.u < minU) minU = _uvOut.u;
+            if (_uvOut.u > maxU) maxU = _uvOut.u;
+            if (_uvOut.v < minV) minV = _uvOut.v;
+            if (_uvOut.v > maxV) maxV = _uvOut.v;
+            hitCount++;
+          }
+        }
+
+        if (hitCount === 0) continue;
+        if (maxU < -1.04 || minU > 1.04 || maxV < -1.04 || minV > 1.04) {
+          continue;
+        }
+
+        const cMinU = THREE.MathUtils.clamp(minU, -1, 1);
+        const cMaxU = THREE.MathUtils.clamp(maxU, -1, 1);
+        const cMinV = THREE.MathUtils.clamp(minV, -1, 1);
+        const cMaxV = THREE.MathUtils.clamp(maxV, -1, 1);
+        iMin = Math.max(0, Math.floor((cMinU + 1) * 0.5 * n) - 1);
+        iMax = Math.min(n - 1, Math.floor((cMaxU + 1) * 0.5 * n) + 1);
+        jMin = Math.max(0, Math.floor((cMinV + 1) * 0.5 * n) - 1);
+        jMax = Math.min(n - 1, Math.floor((cMaxV + 1) * 0.5 * n) + 1);
+      }
+
+      for (let j = jMin; j <= jMax; j++) {
+        for (let i = iMin; i <= iMax; i++) {
+          const key = makeFloraCellKey(f, i, j);
+          let entry = this.cellCache.get(key);
+          if (entry) {
+            // Touch LRU order
+            this.cellCache.delete(key);
+            this.cellCache.set(key, entry);
+          } else {
+            if (performance.now() - budgetStartMs >= budgetMs) {
+              missingRemaining = true;
+              continue;
+            }
+            entry = this.buildCellEntry(f, i, j, key, planetManager, planet);
+            this.setCachedCell(key, entry);
+            builtAny = true;
+          }
+
+          const maxAng = baseAngle + entry.angRadius;
+          if (maxAng < Math.PI) {
+            const dot =
+              entry.cx * targetDir.x +
+              entry.cy * targetDir.y +
+              entry.cz * targetDir.z;
+            if (dot <= Math.cos(maxAng)) continue;
+          }
+          outEntries.push(entry);
+        }
       }
     }
 
-    if (this.registryCellCursor >= this.cellCount) {
-      this.registryReady = true;
-      this.maxGroupRadius = this.registryBuildMaxR;
-    }
-    return processed > 0;
+    return { builtAny, missingRemaining };
   }
 
   private setCachedGroup(groupId: number, data: GeneratedGroup): void {
@@ -751,7 +990,7 @@ export class FloraManager {
     out.groupId = -1;
     out.memberIdx = -1;
     out.distance = Infinity;
-    if (this.cellCount === 0 || this.cachedPlanetRadius <= 0 || this.forceDisabled) {
+    if (this.cellGridN <= 0 || this.cachedPlanetRadius <= 0 || this.forceDisabled) {
       return;
     }
 
@@ -819,12 +1058,136 @@ export class FloraManager {
     return true;
   }
 
+  /**
+   * Zero-GC ray-aim query across all 7 species (trees, palms, cacti, shrubs, rocks, mushrooms)
+   * for the 1st-person handheld scanner/collector.
+   */
+  public queryAimTarget(
+    origin: THREE.Vector3,
+    dir: THREE.Vector3,
+    maxDist: number,
+    out: FloraScanQuery,
+  ): void {
+    out.found = false;
+    out.groupId = -1;
+    out.memberIdx = -1;
+    out.distance = Infinity;
+    out.hitX = 0;
+    out.hitY = 0;
+    out.hitZ = 0;
+    if (this.cellGridN <= 0 || this.cachedPlanetRadius <= 0 || this.forceDisabled) {
+      return;
+    }
+
+    const ox = origin.x;
+    const oy = origin.y;
+    const oz = origin.z;
+    const dxNorm = dir.x;
+    const dyNorm = dir.y;
+    const dzNorm = dir.z;
+
+    let bestScore = Infinity;
+
+    for (let g = 0; g < this.visibleGroups.length; g++) {
+      const entry = this.visibleGroups[g];
+      if (entry.lod === 2) continue;
+      const group = entry.group;
+      const spSpec = SPECIES_LIST[group.speciesIdx];
+      const maxReach = maxDist + group.radius + 8;
+      const gdx = group.cx - ox;
+      const gdy = group.cy - oy;
+      const gdz = group.cz - oz;
+      if (gdx * gdx + gdy * gdy + gdz * gdz > maxReach * maxReach) continue;
+
+      const gen = this.groupCache.get(group.id);
+      if (!gen) continue;
+
+      const mat = gen.matrices;
+      const harv = gen.harvested;
+      const vars = gen.variants;
+      const baseSlot = group.speciesIdx * VARIANTS_PER_SPECIES;
+      const isTree = spSpec.category === 'tree';
+      const speciesId = spSpec.id;
+
+      for (let m = 0; m < gen.count; m++) {
+        if (harv[m] !== 0) continue;
+        const mOff = m * 16;
+        const px = mat[mOff + 12];
+        const py = mat[mOff + 13];
+        const pz = mat[mOff + 14];
+
+        if (this.clearingActive) {
+          const cdx = px - this.clearingPos.x;
+          const cdy = py - this.clearingPos.y;
+          const cdz = pz - this.clearingPos.z;
+          if (cdx * cdx + cdy * cdy + cdz * cdz < this.clearingRadiusSq) {
+            continue;
+          }
+        }
+
+        const scale = Math.hypot(mat[mOff], mat[mOff + 1], mat[mOff + 2]);
+        const upX = mat[mOff + 4];
+        const upY = mat[mOff + 5];
+        const upZ = mat[mOff + 6];
+        const upLen = Math.hypot(upX, upY, upZ) || 1;
+        const meshH = this.meshHeights[baseSlot + vars[m]] || 1.2;
+        const height = meshH * scale;
+
+        // Center specimen halfway along its local up vector
+        const halfH = height * (isTree ? 0.48 : 0.46);
+        const cx = px + (upX / upLen) * halfH;
+        const cy = py + (upY / upLen) * halfH;
+        const cz = pz + (upZ / upLen) * halfH;
+
+        const vx = cx - ox;
+        const vy = cy - oy;
+        const vz = cz - oz;
+        const proj = vx * dxNorm + vy * dyNorm + vz * dzNorm;
+        if (proj < 0.8 || proj > maxDist) continue;
+
+        const perpSq = vx * vx + vy * vy + vz * vz - proj * proj;
+        let hitRadius = 1.05;
+        if (isTree) {
+          hitRadius = Math.max(1.55, height * 0.36);
+        } else if (speciesId === 'rock') {
+          hitRadius = Math.max(1.05, scale * 1.2);
+        } else if (speciesId === 'cactus') {
+          hitRadius = Math.max(0.9, height * 0.34);
+        } else if (speciesId === 'shrub') {
+          hitRadius = Math.max(0.95, scale * 1.15);
+        } else {
+          // mushroom
+          hitRadius = Math.max(0.8, scale * 1.0);
+        }
+        // Slight vertical-stretch allowance for tall trees along the stem
+        const effRadius = hitRadius + proj * 0.04;
+        if (perpSq > effRadius * effRadius) continue;
+
+        const score = proj + Math.sqrt(Math.max(0, perpSq)) * 1.35;
+        if (score < bestScore) {
+          bestScore = score;
+          const meta = FLORA_SPECIES_META[speciesId];
+          out.found = true;
+          out.groupId = group.id;
+          out.memberIdx = m;
+          out.species = speciesId;
+          out.label = meta.label;
+          out.category = meta.category;
+          out.distance = proj;
+          out.hitX = cx;
+          out.hitY = cy;
+          out.hitZ = cz;
+        }
+      }
+    }
+  }
+
   public queryTrees(
     pos: THREE.Vector3,
     out: TreeCollider[],
     maxDist = 60,
   ): number {
-    if (this.cellCount === 0 || this.cachedPlanetRadius <= 0) return 0;
+    if (this.cellGridN <= 0 || this.cachedPlanetRadius <= 0) return 0;
 
     let count = 0;
     for (let g = 0; g < this.visibleGroups.length; g++) {
@@ -920,12 +1283,7 @@ export class FloraManager {
     const tFrameStart = performance.now();
     const userDensityFactor =
       flora.density * (this.isMobileOrSoftware ? 0.6 : 1.0);
-    const registryStepped = this.stepGroupRegistry(
-      planetManager,
-      planet,
-      userDensityFactor,
-      tFrameStart,
-    );
+    const registryStepped = this.syncPlanetGrid(planet, userDensityFactor);
 
     const speed =
       !isLandingOrLanded && shipVelocity ? shipVelocity.length() : 0;
@@ -973,6 +1331,9 @@ export class FloraManager {
       const treeMax = Math.max(120 * fadeFloorScale, 230 * effectiveViewRatio);
       this.uTreeFadeEnd.value = treeMax;
       this.uTreeFadeStart.value = treeMax * 0.82;
+      const treeLod2Max = Math.max(200 * fadeFloorScale, 390 * effectiveViewRatio);
+      this.uTreeLod2FadeEnd.value = treeLod2Max;
+      this.uTreeLod2FadeStart.value = treeLod2Max * 0.78;
       const smallMax = Math.max(75 * fadeFloorScale, 150 * effectiveViewRatio);
       this.uSmallFadeEnd.value = smallMax;
       this.uSmallFadeStart.value = smallMax * 0.82;
@@ -998,8 +1359,8 @@ export class FloraManager {
       this.lastUserDensity = userDensityFactor;
       const densitySqrt = Math.sqrt(Math.max(0.05, userDensityFactor));
       this.registryDensitySqrt = densitySqrt;
-      for (let i = 0; i < this.cellGroups.length; i++) {
-        const g = this.cellGroups[i];
+      this.cellCache.forEach((entry) => {
+        const g = entry.group;
         if (g) {
           g.radius = g.baseRadius * densitySqrt;
           g.lodState = -1;
@@ -1007,13 +1368,14 @@ export class FloraManager {
             this.maxGroupRadius = g.radius;
           }
         }
-      }
+      });
       this.groupCache.clear();
       this.genQueue.length = 0;
       this.queuedSet.clear();
       this.lastFillSignature = 0;
       this.timeSinceFill = 99;
       this.prewarmCompletedForSpot = false;
+      this.streamCellsPending = true;
     }
 
     if (planetAltitude >= 150) {
@@ -1095,6 +1457,7 @@ export class FloraManager {
       this.harvestDirty ||
       highAltChanged ||
       registryStepped ||
+      this.streamCellsPending ||
       this.timeSinceFill >= 0.15 ||
       movedDistSq > 144 ||
       camRotated;
@@ -1104,12 +1467,14 @@ export class FloraManager {
     if (shouldEvaluate) {
       this.evaluateVisibleGroups(
         shipPos,
+        planetManager,
         planet,
         effectiveViewRatio,
         hasFrustum,
         lowDetailMode,
         speed,
         fadeFloorScale,
+        tFrameStart,
       );
       this.lastEvalShipPos.copy(shipPos);
       this.lastEvalCamForward.copy(_camForward);
@@ -1202,7 +1567,7 @@ export class FloraManager {
     userDensityFactor: number,
     budgetStartMs: number,
   ): void {
-    if (this.cellCount === 0 || performance.now() - budgetStartMs >= 1.5) return;
+    if (this.cellGridN <= 0 || performance.now() - budgetStartMs >= 1.5) return;
     if (
       this.prewarmCompletedForSpot &&
       targetDir.dot(this.lastPrewarmDir) > 0.996
@@ -1211,24 +1576,22 @@ export class FloraManager {
     }
 
     const baseAngle = 175 / Math.max(planet.planetRadius, 1);
-    const centers = this.cellCenters;
-    const angRadii = this.cellAngRadii;
+    const { missingRemaining } = this.collectLocalCells(
+      targetDir,
+      baseAngle,
+      planetManager,
+      planet,
+      budgetStartMs,
+      1.5,
+      this.localCellsScratch,
+    );
     let builtAny = false;
-    let uncachedRemaining = false;
+    let uncachedRemaining = missingRemaining;
 
-    for (let cellIdx = 0; cellIdx < this.cellCount; cellIdx++) {
-      const group = this.cellGroups[cellIdx];
+    for (let idx = 0; idx < this.localCellsScratch.length; idx++) {
+      const group = this.localCellsScratch[idx].group;
       if (!group) continue;
       if (this.groupCache.has(group.id)) continue;
-
-      const maxAng = baseAngle + angRadii[cellIdx];
-      if (maxAng < Math.PI) {
-        const dot =
-          centers[cellIdx * 3] * targetDir.x +
-          centers[cellIdx * 3 + 1] * targetDir.y +
-          centers[cellIdx * 3 + 2] * targetDir.z;
-        if (dot <= Math.cos(maxAng)) continue;
-      }
 
       if (performance.now() - budgetStartMs >= 1.5) {
         uncachedRemaining = true;
@@ -1256,19 +1619,32 @@ export class FloraManager {
 
   private evaluateVisibleGroups(
     shipPos: THREE.Vector3,
+    planetManager: PlanetTerrainManager,
     planet: PlanetParams,
     viewRatio: number,
     hasFrustum: boolean,
     lowDetailMode: boolean,
     shipSpeed: number,
     fadeFloorScale: number,
+    budgetStartMs: number,
   ): void {
     this.visibleGroups.length = 0;
     this.activeCellList.length = 0;
 
-    const maxTreeDist = Math.max(120 * fadeFloorScale, 230 * viewRatio);
+    const maxTreeDist = Math.max(200 * fadeFloorScale, 390 * viewRatio);
     const maxSearchDist = maxTreeDist + Math.max(24, this.maxGroupRadius);
     const baseAngle = maxSearchDist / Math.max(planet.planetRadius, 1);
+
+    const { missingRemaining } = this.collectLocalCells(
+      _shipDir,
+      baseAngle,
+      planetManager,
+      planet,
+      budgetStartMs,
+      TIME_BUDGET_MS,
+      this.localCellsScratch,
+    );
+    this.streamCellsPending = missingRemaining;
 
     const camLen = _camPos.length();
     const horizonR = Math.max(
@@ -1279,23 +1655,13 @@ export class FloraManager {
       THREE.MathUtils.clamp(horizonR / Math.max(camLen, horizonR), -1, 1),
     );
 
-    const centers = this.cellCenters;
-    const angRadii = this.cellAngRadii;
     const skipShortHorizonCells = shipSpeed > 25;
     let newlyQueued = false;
 
-    for (let cellIdx = 0; cellIdx < this.cellCount; cellIdx++) {
-      const maxAng = baseAngle + angRadii[cellIdx];
-      if (maxAng < Math.PI) {
-        const dot =
-          centers[cellIdx * 3] * _shipDir.x +
-          centers[cellIdx * 3 + 1] * _shipDir.y +
-          centers[cellIdx * 3 + 2] * _shipDir.z;
-        if (dot <= Math.cos(maxAng)) continue;
-      }
-
-      this.activeCellList.push(cellIdx);
-      const group = this.cellGroups[cellIdx];
+    for (let idx = 0; idx < this.localCellsScratch.length; idx++) {
+      const entry = this.localCellsScratch[idx];
+      this.activeCellList.push(entry.key);
+      const group = entry.group;
       if (!group) continue;
 
       const spIdx = group.speciesIdx;
@@ -1323,31 +1689,49 @@ export class FloraManager {
         (isTree ? 120 : 75) * fadeFloorScale,
         grpSpec.lod1Dist * viewRatio,
       );
-      let nextLod: 0 | 1 | 2;
+      const t2 = isTree
+        ? Math.max(200 * fadeFloorScale, (grpSpec.lod2Dist ?? 390) * viewRatio)
+        : t1;
+      let nextLod: 0 | 1 | 2 | 3;
 
       if (lowDetailMode && isTree) {
-        nextLod = edgeDist <= t1 ? 1 : 2;
+        nextLod = edgeDist <= t1 ? 1 : edgeDist <= t2 ? 2 : 3;
       } else if (group.lodState === -1) {
         if (edgeDist <= t0) nextLod = 0;
         else if (edgeDist <= t1) nextLod = 1;
-        else nextLod = 2;
+        else if (isTree && edgeDist <= t2) nextLod = 2;
+        else nextLod = 3;
       } else if (group.lodState === 0) {
         if (edgeDist > t0 * 1.08) {
-          nextLod = edgeDist <= t1 * 1.08 ? 1 : 2;
+          nextLod =
+            edgeDist <= t1 * 1.08
+              ? 1
+              : isTree && edgeDist <= t2 * 1.08
+                ? 2
+                : 3;
         } else {
           nextLod = 0;
         }
       } else if (group.lodState === 1) {
         if (edgeDist < t0 * 0.92) nextLod = 0;
-        else if (edgeDist > t1 * 1.08) nextLod = 2;
-        else nextLod = 1;
+        else if (edgeDist > t1 * 1.08) {
+          nextLod = isTree && edgeDist <= t2 * 1.08 ? 2 : 3;
+        } else {
+          nextLod = 1;
+        }
+      } else if (group.lodState === 2) {
+        if (edgeDist < t0 * 0.92) nextLod = 0;
+        else if (edgeDist < t1 * 0.92) nextLod = 1;
+        else if (isTree && edgeDist <= t2 * 1.08) nextLod = 2;
+        else nextLod = 3;
       } else {
         if (edgeDist < t0 * 0.92) nextLod = 0;
         else if (edgeDist < t1 * 0.92) nextLod = 1;
-        else nextLod = 2;
+        else if (isTree && edgeDist < t2 * 0.92) nextLod = 2;
+        else nextLod = 3;
       }
       group.lodState = nextLod;
-      if (nextLod === 2) continue;
+      if (nextLod === 3) continue;
 
       // Planet horizon dot culling
       const grpR = Math.hypot(group.cx, group.cy, group.cz);
@@ -1485,6 +1869,9 @@ export class FloraManager {
         if (spIdx < this.treeLod1Counts.length) {
           this.treeLod1Counts[spIdx] = 0;
         }
+        if (spIdx < this.treeLod2Counts.length) {
+          this.treeLod2Counts[spIdx] = 0;
+        }
       }
     }
 
@@ -1511,19 +1898,21 @@ export class FloraManager {
         this.groupCache.set(group.id, gen);
       }
 
-      const isTreeLod1 =
-        SPECIES_LIST[spIdx].category === 'tree' && entry.lod === 1;
+      const isTree = SPECIES_LIST[spIdx].category === 'tree';
+      const isTreeLod1 = isTree && entry.lod === 1;
+      const isTreeLod2 = isTree && entry.lod === 2;
       const baseSlot = spIdx * VARIANTS_PER_SPECIES;
 
       const rawDraw =
         qualityDensityRatio >= 0.999
           ? gen.count
           : Math.min(gen.count, Math.max(1, Math.ceil(gen.count * qualityDensityRatio)));
-      const drawCount =
-        entry.lod === 1
+      const drawCount = isTreeLod2
+        ? Math.min(gen.count, Math.max(1, Math.ceil(rawDraw * 0.22)))
+        : entry.lod === 1
           ? Math.min(gen.count, Math.max(1, Math.ceil(rawDraw * 0.35)))
           : rawDraw;
-      const applyLodScale = entry.lod === 1;
+      const lodScaleFactor = isTreeLod2 ? 1.35 : entry.lod === 1 ? 1.25 : 1.0;
 
       const srcMats = gen.matrices;
       const srcCols = gen.colors;
@@ -1532,16 +1921,22 @@ export class FloraManager {
 
       for (let m = 0; m < drawCount; m++) {
         if (srcHarvested[m] !== 0) continue;
-        const slot = isTreeLod1 ? spIdx : baseSlot + srcVars[m];
-        const mesh = isTreeLod1
-          ? this.treeLod1Meshes[slot]
-          : this.primaryMeshes[slot];
-        const cap = isTreeLod1
-          ? this.treeLod1Capacities[slot]
-          : this.primaryCapacities[slot];
-        const outIdx = isTreeLod1
-          ? this.treeLod1Counts[slot]
-          : this.primaryCounts[slot];
+        const slot = isTreeLod2 || isTreeLod1 ? spIdx : baseSlot + srcVars[m];
+        const mesh = isTreeLod2
+          ? this.treeLod2Meshes[slot]
+          : isTreeLod1
+            ? this.treeLod1Meshes[slot]
+            : this.primaryMeshes[slot];
+        const cap = isTreeLod2
+          ? this.treeLod2Capacities[slot]
+          : isTreeLod1
+            ? this.treeLod1Capacities[slot]
+            : this.primaryCapacities[slot];
+        const outIdx = isTreeLod2
+          ? this.treeLod2Counts[slot]
+          : isTreeLod1
+            ? this.treeLod1Counts[slot]
+            : this.primaryCounts[slot];
 
         if (outIdx >= cap) continue;
 
@@ -1572,19 +1967,21 @@ export class FloraManager {
           }
         }
 
-        if (!cleared && applyLodScale) {
-          matArr[dstM] *= 1.25;
-          matArr[dstM + 1] *= 1.25;
-          matArr[dstM + 2] *= 1.25;
-          matArr[dstM + 4] *= 1.25;
-          matArr[dstM + 5] *= 1.25;
-          matArr[dstM + 6] *= 1.25;
-          matArr[dstM + 8] *= 1.25;
-          matArr[dstM + 9] *= 1.25;
-          matArr[dstM + 10] *= 1.25;
+        if (!cleared && lodScaleFactor !== 1.0) {
+          matArr[dstM] *= lodScaleFactor;
+          matArr[dstM + 1] *= lodScaleFactor;
+          matArr[dstM + 2] *= lodScaleFactor;
+          matArr[dstM + 4] *= lodScaleFactor;
+          matArr[dstM + 5] *= lodScaleFactor;
+          matArr[dstM + 6] *= lodScaleFactor;
+          matArr[dstM + 8] *= lodScaleFactor;
+          matArr[dstM + 9] *= lodScaleFactor;
+          matArr[dstM + 10] *= lodScaleFactor;
         }
 
-        if (isTreeLod1) {
+        if (isTreeLod2) {
+          this.treeLod2Counts[slot] = outIdx + 1;
+        } else if (isTreeLod1) {
           this.treeLod1Counts[slot] = outIdx + 1;
         } else {
           this.primaryCounts[slot] = outIdx + 1;
@@ -1627,6 +2024,22 @@ export class FloraManager {
             pending = true;
           }
         } else if (this.treeLod1Dirty[spIdx] !== 0) {
+          pending = true;
+        }
+      }
+      if (spIdx < this.treeLod2Meshes.length) {
+        if (spDirty) {
+          const mesh = this.treeLod2Meshes[spIdx];
+          const count = this.treeLod2Counts[spIdx];
+          if (count === 0) {
+            mesh.count = 0;
+            mesh.visible = false;
+            this.treeLod2Dirty[spIdx] = 0;
+          } else {
+            this.treeLod2Dirty[spIdx] = 1;
+            pending = true;
+          }
+        } else if (this.treeLod2Dirty[spIdx] !== 0) {
           pending = true;
         }
       }
@@ -1698,9 +2111,33 @@ export class FloraManager {
       this.primaryDirty[i] = 0;
     }
 
+    for (let i = 0; i < this.treeLod2Meshes.length; i++) {
+      if (this.treeLod2Dirty[i] === 0) continue;
+      if (
+        uploads >= maxUploadsPerFrame ||
+        (uploads >= 1 && performance.now() - budgetStartMs >= TIME_BUDGET_MS)
+      ) {
+        remainingDirty = true;
+        break;
+      }
+      const mesh = this.treeLod2Meshes[i];
+      const count = this.treeLod2Counts[i];
+      mesh.count = count;
+      mesh.visible = count > 0;
+      if (count > 0) {
+        uploadAttribute(mesh.instanceMatrix, count);
+        if (mesh.instanceColor) {
+          uploadAttribute(mesh.instanceColor, count);
+        }
+        this.builtCellCounter++;
+        uploads++;
+      }
+      this.treeLod2Dirty[i] = 0;
+    }
+
     if (!remainingDirty) {
       for (let i = 0; i < this.treeLod1Dirty.length; i++) {
-        if (this.treeLod1Dirty[i]) {
+        if (this.treeLod1Dirty[i] || this.treeLod2Dirty[i]) {
           remainingDirty = true;
           break;
         }
@@ -1727,7 +2164,8 @@ export class FloraManager {
     this.queuedSet.clear();
     this.visibleGroups.length = 0;
     this.activeCellList.length = 0;
-    this.cellGroups.length = 0;
+    this.cellCache.clear();
+    this.localCellsScratch.length = 0;
 
     for (let i = 0; i < this.allMeshes.length; i++) {
       this.scene.remove(this.allMeshes[i]);
@@ -1736,6 +2174,7 @@ export class FloraManager {
     this.allMeshes.length = 0;
     this.primaryMeshes.length = 0;
     this.treeLod1Meshes.length = 0;
+    this.treeLod2Meshes.length = 0;
 
     for (let i = 0; i < this.geometries.length; i++) {
       this.geometries[i].dispose();
@@ -1743,6 +2182,7 @@ export class FloraManager {
     this.geometries.length = 0;
 
     this.treeMat.dispose();
+    this.treeImpostorMat.dispose();
     this.smallPlantMat.dispose();
     this.rockMat.dispose();
     this.mushroomMat.dispose();

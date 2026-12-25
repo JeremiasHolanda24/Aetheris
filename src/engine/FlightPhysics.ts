@@ -527,6 +527,7 @@ export class FlightPhysics {
       stationManager?: SpaceStationManager;
       upgrades?: PlayerUpgrades;
       beaconPos: THREE.Vector3;
+      lockTargetPos?: THREE.Vector3;
       targetLocked: boolean;
       shadowMapEnabled: boolean;
       landingHooks: LandingHooks;
@@ -546,6 +547,7 @@ export class FlightPhysics {
       stationManager,
       upgrades,
       beaconPos,
+      lockTargetPos,
       targetLocked,
       shadowMapEnabled,
       landingHooks,
@@ -643,10 +645,11 @@ export class FlightPhysics {
 
       // Target Lock (Travar Alvo)
       if (targetLocked) {
-        _toTarget.subVectors(beaconPos, this.shipRoot.position);
-        const distToBeaconLock = _toTarget.length();
-        if (distToBeaconLock > 4) {
-          _toTarget.divideScalar(distToBeaconLock);
+        const steerTarget = lockTargetPos ?? beaconPos;
+        _toTarget.subVectors(steerTarget, this.shipRoot.position);
+        const distToTargetLock = _toTarget.length();
+        if (distToTargetLock > 4) {
+          _toTarget.divideScalar(distToTargetLock);
           if (this.shipAltitude < 34 && _toTarget.dot(_radialUp) < 0.1) {
             _toTarget.addScaledVector(_radialUp, 0.42).normalize();
           }

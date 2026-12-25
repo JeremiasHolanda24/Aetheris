@@ -19,8 +19,11 @@ const GRAD3 = new Int8Array([
   0, 1, 1, 0, -1, 1, 0, 1, -1, 0, -1, -1,
 ]);
 
-(() => {
-  const rng = mulberry32(0x5a3e71d3);
+export const DEFAULT_PLANET_SEED = 0x5a3e71d3;
+let currentPlanetSeed = DEFAULT_PLANET_SEED;
+
+function rebuildPermTables(seed: number): void {
+  const rng = mulberry32(seed >>> 0);
   const p = new Uint8Array(256);
   for (let i = 0; i < 256; i++) p[i] = i;
   for (let i = 255; i > 0; i--) {
@@ -34,7 +37,24 @@ const GRAD3 = new Int8Array([
     PERM[i] = v;
     PERM_MOD12[i] = v % 12;
   }
-})();
+}
+
+rebuildPermTables(DEFAULT_PLANET_SEED);
+
+/**
+ * Sets the deterministic seed for 3D planetary simplex noise tables.
+ * Must be paired with a terrain/flora rebuild when changed at runtime.
+ */
+export function setPlanetSeed(seed: number): void {
+  const next = seed >>> 0;
+  if (next === currentPlanetSeed) return;
+  currentPlanetSeed = next;
+  rebuildPermTables(next);
+}
+
+export function getPlanetSeed(): number {
+  return currentPlanetSeed;
+}
 
 const F3 = 1 / 3;
 const G3 = 1 / 6;
@@ -121,10 +141,16 @@ export function simplex3(xin: number, yin: number, zin: number): number {
   return 32 * (n0 + n1 + n2 + n3);
 }
 
+function smooth01(edge0: number, edge1: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
 /**
- * Seamless 3D procedural heightfield on a unit sphere normal (nx, ny, nz).
- * Uses continuous 3D simplex fBm + continent-masked ridged mountains so
- * cube-sphere edges have zero seams and terrain shape is invariant to planetRadius.
+ * Seamless 3D procedural Uber-Noise heightfield on a unit sphere normal (nx, ny, nz).
+ * Combines light domain warping, 4-octave simplex fBm, continent-masked ridged
+ * mountains, smooth plateau terracing, and subtle impact basins.
+ * Invariant to planetRadius, zero allocations, strictly bounded to [-maxHeight, maxHeight].
  */
 export function getPlanetTerrainHeight(
   nx: number,
@@ -139,7 +165,16 @@ export function getPlanetTerrainHeight(
   const sy = ny * freq;
   const sz = nz * freq;
 
-  // 4-octave base fBm (lacunarity = 2, gain = 0.45)
+  // Light 3D domain warp for natural winding coastlines, valleys, and ridges
+  const warpStrength = 0.24;
+  const wx = simplex3(sx * 0.55 + 7.3, sy * 0.55 - 11.4, sz * 0.55 + 3.1) * warpStrength;
+  const wy = simplex3(sx * 0.55 - 9.8, sy * 0.55 + 5.7, sz * 0.55 - 14.2) * warpStrength;
+  const wz = simplex3(sx * 0.55 + 16.1, sy * 0.55 + 8.9, sz * 0.55 - 6.4) * warpStrength;
+  const qx = sx + wx;
+  const qy = sy + wy;
+  const qz = sz + wz;
+
+  // 4-octave base fBm + ridged mountain chains (lacunarity = 2, gain = 0.45)
   let baseSum = 0;
   let ridgedSum = 0;
   let amp = 1;
@@ -147,8 +182,8 @@ export function getPlanetTerrainHeight(
   let f = 1;
 
   for (let o = 0; o < 4; o++) {
-    baseSum += simplex3(sx * f, sy * f, sz * f) * amp;
-    const rn = simplex3((sx + 31.4) * f, (sy - 19.2) * f, (sz + 23.8) * f);
+    baseSum += simplex3(qx * f, qy * f, qz * f) * amp;
+    const rn = simplex3((qx + 31.4) * f, (qy - 19.2) * f, (qz + 23.8) * f);
     const ridge = 1 - Math.abs(rn);
     ridgedSum += ridge * ridge * amp;
     maxAmp += amp;
@@ -161,17 +196,31 @@ export function getPlanetTerrainHeight(
 
   // Low-frequency continental mask in [0, 1] separating smooth plains from mountain chains
   const contRaw = simplex3(sx * 0.36 + 13.7, sy * 0.36 - 5.2, sz * 0.36 + 9.1);
-  const contT = Math.max(0, Math.min(1, (contRaw + 0.32) / 0.75));
-  const continentMask = contT * contT * (3 - 2 * contT);
+  const continentMask = smooth01(-0.32, 0.43, contRaw);
 
-  // Combine ~0.6 base fBm with ~0.4 continent-masked ridged mountains, normalized to [-1, +1]
+  // Combine base fBm with continent-masked ridged mountains
   const baseScaled = baseNorm * 2.15;
   const ridgedSigned = (ridgedNorm * 2.4 - 0.95) * continentMask;
-  const normalized = Math.max(
-    -1,
-    Math.min(1, baseScaled * 0.6 + ridgedSigned * 0.4),
-  );
+  let h = baseScaled * 0.6 + ridgedSigned * 0.4;
 
+  // Smooth plateau/terrace shaping on mid-altitude hills for mesa-like vistas
+  const plateauMask = smooth01(0.06, 0.22, h) * (1 - smooth01(0.42, 0.66, h));
+  const terracePhase = h * 4.5;
+  const terraceStep = Math.floor(terracePhase);
+  const terraceFrac = terracePhase - terraceStep;
+  const terraceSmooth = terraceStep + smooth01(0.18, 0.82, terraceFrac);
+  const terraced = terraceSmooth / 4.5;
+  const mesaRegion = smooth01(0.15, 0.65, simplex3(sx * 0.42 - 21.5, sy * 0.42 + 12.1, sz * 0.42 - 4.7));
+  h += (terraced - h) * plateauMask * mesaRegion * 0.42;
+
+  // Subtle smooth crater basins in drier/highland areas
+  const craterField = simplex3(sx * 0.85 + 41.2, sy * 0.85 - 27.9, sz * 0.85 + 15.6);
+  const basin = smooth01(-0.62, -0.84, craterField);
+  const rim = smooth01(-0.46, -0.58, craterField) * (1 - smooth01(-0.60, -0.72, craterField));
+  const craterMask = smooth01(0.05, 0.35, h);
+  h += (rim * 0.075 - basin * 0.14) * craterMask;
+
+  const normalized = Math.max(-1, Math.min(1, h));
   return normalized * maxHeight;
 }
 

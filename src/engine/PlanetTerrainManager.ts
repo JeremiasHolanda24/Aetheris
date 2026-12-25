@@ -2,34 +2,63 @@ import * as THREE from 'three';
 import { PlanetParams } from '../types/simulation';
 import { BiomeSample, getBiomeColor, getGrassCoverage } from './biomes';
 import {
+  getPlanetSeed,
   getPlanetSurfaceHeight,
   getPlanetTerrainHeight,
   spherifyCubePoint,
 } from './terrainMath';
+import {
+  CUBE_FACES,
+  CubeFaceBasis,
+  fillSharedPatchUvsAndIndices,
+  fillTerrainPatchBuffers,
+  getQuadtreeMaxDepth,
+  ORBITAL_SEGMENTS,
+  PATCH_SEGMENTS,
+  PATCH_SURFACE_VC,
+  PATCH_TOTAL_INDICES,
+  PATCH_VC,
+} from './terrainPatchBuilder';
 
-export interface CubeFaceBasis {
-  normal: [number, number, number];
-  uAxis: [number, number, number];
-  vAxis: [number, number, number];
+export type { CubeFaceBasis };
+export { CUBE_FACES };
+
+const MOON_RADIUS_RATIO = 0.145;
+const MAX_PATCH_POOL = 112;
+const QUAD_SPLIT_FACTOR = 2.55;
+const QUAD_MERGE_FACTOR = 3.05;
+const _patchRGrid = new Float32Array(PATCH_SURFACE_VC);
+const _patchNGrid = new Float32Array(PATCH_SURFACE_VC * 3);
+const _quadSphere = new THREE.Sphere();
+const _nodeCenterWorld = new THREE.Vector3();
+
+interface PatchPoolSlot {
+  mesh: THREE.Mesh;
+  geometry: THREE.BufferGeometry;
+  owner: QuadNode | null;
+  visibleThisFrame: boolean;
 }
 
-// All 6 faces satisfy cross(uAxis, vAxis) === normal for consistent outward FrontSide winding
-export const CUBE_FACES: CubeFaceBasis[] = [
-  { normal: [0, 1, 0], uAxis: [1, 0, 0], vAxis: [0, 0, -1] },  // +Y
-  { normal: [0, -1, 0], uAxis: [1, 0, 0], vAxis: [0, 0, 1] },  // -Y
-  { normal: [1, 0, 0], uAxis: [0, 0, -1], vAxis: [0, 1, 0] },  // +X
-  { normal: [-1, 0, 0], uAxis: [0, 0, 1], vAxis: [0, 1, 0] },  // -X
-  { normal: [0, 0, 1], uAxis: [1, 0, 0], vAxis: [0, 1, 0] },   // +Z
-  { normal: [0, 0, -1], uAxis: [-1, 0, 0], vAxis: [0, 1, 0] }, // -Z
-];
-
-const PATCH_SUBDIV = 4;
-const PATCH_SEGMENTS = 20;
-const PATCH_VC = (PATCH_SEGMENTS + 1) * (PATCH_SEGMENTS + 1);
-const ORBITAL_SEGMENTS = 32;
-const MOON_RADIUS_RATIO = 0.145;
-const _patchRGrid = new Float32Array(PATCH_VC);
-const _patchNGrid = new Float32Array(PATCH_VC * 3);
+interface QuadNode {
+  id: number;
+  faceIdx: number;
+  depth: number;
+  uStart: number;
+  vStart: number;
+  patchSpan: number;
+  skirtDepth: number;
+  centerDir: THREE.Vector3;
+  angularRadius: number;
+  sinAngR: number;
+  cosAngR: number;
+  nodeWorldRadius: number;
+  parent: QuadNode | null;
+  children: [QuadNode, QuadNode, QuadNode, QuadNode] | null;
+  state: 'empty' | 'queued' | 'ready';
+  slotIdx: number;
+  lastUsedFrame: number;
+  priorityDist: number;
+}
 const _camDir = new THREE.Vector3();
 const _cullProjScreenMatrix = new THREE.Matrix4();
 const _cullFrustum = new THREE.Frustum();
@@ -208,17 +237,15 @@ function createTerrainNoiseTexture(): THREE.DataTexture {
 export class PlanetTerrainManager {
   public readonly root = new THREE.Group();
 
-  private patches: Array<{
-    faceIdx: number;
-    pu: number;
-    pv: number;
-    mesh: THREE.Mesh;
-    geometry: THREE.BufferGeometry;
-    centerDir: THREE.Vector3;
-    angularRadius: number;
-    sinAngR: number;
-    cosAngR: number;
-  }> = [];
+  private pool: PatchPoolSlot[] = [];
+  private roots: QuadNode[] = [];
+  private readonly nodeById = new Map<number, QuadNode>();
+  private readonly pendingBuildQueue: QuadNode[] = [];
+  private readonly pendingBuildSet = new Set<number>();
+  private nextNodeId = 1;
+  private quadMaxDepth = 3;
+  private quadFrameIndex = 0;
+  private hasUnfinishedTransition = false;
 
   private sharedIndices: THREE.BufferAttribute;
   private sharedUvs: THREE.BufferAttribute;
@@ -266,10 +293,12 @@ export class PlanetTerrainManager {
   private lastCullValid = false;
 
   private rebuildPending = false;
-  private rebuildPatchIdx = 0;
   private rebuildOrbFaceIdx = 0;
-  // Counts terrain patches/meshes actually rebuilt with GPU BufferAttribute needsUpdate = true
-  // (0 during normal descent because LOD uses GPU vertex morphing on prebuilt patches).
+  private terrainWorker: Worker | null = null;
+  private workerDisabled = false;
+  private workerGeneration = 0;
+  private workerInFlight = 0;
+  // Counts terrain patches/meshes actually rebuilt with GPU BufferAttribute needsUpdate = true.
   private builtPatchCounter = 0;
 
   private atmosphereMesh: THREE.Mesh;
@@ -302,40 +331,16 @@ export class PlanetTerrainManager {
     this.params = { ...initialParams };
     this.root.name = 'PlanetTerrainManager';
 
-    const vc = (PATCH_SEGMENTS + 1) * (PATCH_SEGMENTS + 1);
-    const uvs = new Float32Array(vc * 2);
-    const indices = new Uint16Array(PATCH_SEGMENTS * PATCH_SEGMENTS * 6);
-
-    let vi = 0;
-    for (let y = 0; y <= PATCH_SEGMENTS; y++) {
-      for (let x = 0; x <= PATCH_SEGMENTS; x++) {
-        uvs[vi * 2] = x / PATCH_SEGMENTS;
-        uvs[vi * 2 + 1] = y / PATCH_SEGMENTS;
-        vi++;
-      }
-    }
-
-    let ti = 0;
-    for (let y = 0; y < PATCH_SEGMENTS; y++) {
-      for (let x = 0; x < PATCH_SEGMENTS; x++) {
-        const tl = y * (PATCH_SEGMENTS + 1) + x;
-        const tr = tl + 1;
-        const bl = tl + (PATCH_SEGMENTS + 1);
-        const br = bl + 1;
-        indices[ti++] = tl;
-        indices[ti++] = tr;
-        indices[ti++] = bl;
-        indices[ti++] = tr;
-        indices[ti++] = br;
-        indices[ti++] = bl;
-      }
-    }
+    const uvs = new Float32Array(PATCH_VC * 2);
+    const indices = new Uint16Array(PATCH_TOTAL_INDICES);
+    fillSharedPatchUvsAndIndices(uvs, indices);
 
     this.sharedIndices = new THREE.BufferAttribute(indices, 1);
     this.sharedUvs = new THREE.BufferAttribute(uvs, 2);
     this.noiseTexture = createTerrainNoiseTexture();
     this.planetRadiusUniform.value = initialParams.planetRadius;
     this.invMaxHeightUniform.value = 1 / Math.max(initialParams.maxHeight, 0.001);
+    this.quadMaxDepth = getQuadtreeMaxDepth(initialParams.planetRadius);
 
     this.terrainMaterial = new THREE.MeshLambertMaterial({
       vertexColors: true,
@@ -358,87 +363,44 @@ export class PlanetTerrainManager {
       this.patchTerrainShader(shader, true);
     };
 
-    const patchSpan = 2 / PATCH_SUBDIV;
-    for (let f = 0; f < CUBE_FACES.length; f++) {
-      const face = CUBE_FACES[f];
-      for (let pv = 0; pv < PATCH_SUBDIV; pv++) {
-        const vStart = -1 + pv * patchSpan;
-        const vMid = vStart + patchSpan * 0.5;
-        for (let pu = 0; pu < PATCH_SUBDIV; pu++) {
-          const uStart = -1 + pu * patchSpan;
-          const uMid = uStart + patchSpan * 0.5;
+    // Pre-allocate reusable pool of patch meshes/geometries (zero GPU allocation during flight)
+    for (let i = 0; i < MAX_PATCH_POOL; i++) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute(
+        'position',
+        new THREE.BufferAttribute(new Float32Array(PATCH_VC * 3), 3),
+      );
+      geometry.setAttribute(
+        'color',
+        new THREE.BufferAttribute(new Float32Array(PATCH_VC * 3), 3),
+      );
+      geometry.setAttribute(
+        'normal',
+        new THREE.BufferAttribute(new Float32Array(PATCH_VC * 3), 3),
+      );
+      geometry.setAttribute(
+        'aTerrainData',
+        new THREE.BufferAttribute(new Float32Array(PATCH_VC * 4), 4),
+      );
+      geometry.setAttribute(
+        'aMorph',
+        new THREE.BufferAttribute(new Float32Array(PATCH_VC * 4), 4),
+      );
+      geometry.setAttribute('uv', this.sharedUvs);
+      geometry.setIndex(this.sharedIndices);
 
-          const geometry = new THREE.BufferGeometry();
-          geometry.setAttribute(
-            'position',
-            new THREE.BufferAttribute(new Float32Array(vc * 3), 3),
-          );
-          geometry.setAttribute(
-            'color',
-            new THREE.BufferAttribute(new Float32Array(vc * 3), 3),
-          );
-          geometry.setAttribute(
-            'normal',
-            new THREE.BufferAttribute(new Float32Array(vc * 3), 3),
-          );
-          geometry.setAttribute(
-            'aTerrainData',
-            new THREE.BufferAttribute(new Float32Array(vc * 4), 4),
-          );
-          geometry.setAttribute(
-            'aMorph',
-            new THREE.BufferAttribute(new Float32Array(vc * 4), 4),
-          );
-          geometry.setAttribute('uv', this.sharedUvs);
-          geometry.setIndex(this.sharedIndices);
+      const mesh = new THREE.Mesh(geometry, this.terrainMaterial);
+      mesh.receiveShadow = true;
+      mesh.castShadow = false;
+      mesh.visible = false;
+      this.root.add(mesh);
 
-          const mesh = new THREE.Mesh(geometry, this.terrainMaterial);
-          mesh.receiveShadow = true;
-          mesh.castShadow = false;
-          this.root.add(mesh);
-
-          const cMid = spherifyCubePoint(
-            face.normal[0] + uMid * face.uAxis[0] + vMid * face.vAxis[0],
-            face.normal[1] + uMid * face.uAxis[1] + vMid * face.vAxis[1],
-            face.normal[2] + uMid * face.uAxis[2] + vMid * face.vAxis[2],
-          );
-          const centerDir = new THREE.Vector3(cMid.nx, cMid.ny, cMid.nz).normalize();
-
-          let angularRadius = 0;
-          for (let py = 0; py <= PATCH_SEGMENTS; py++) {
-            const v = vStart + (py / PATCH_SEGMENTS) * patchSpan;
-            for (let px = 0; px <= PATCH_SEGMENTS; px++) {
-              const u = uStart + (px / PATCH_SEGMENTS) * patchSpan;
-              const { nx, ny, nz } = spherifyCubePoint(
-                face.normal[0] + u * face.uAxis[0] + v * face.vAxis[0],
-                face.normal[1] + u * face.uAxis[1] + v * face.vAxis[1],
-                face.normal[2] + u * face.uAxis[2] + v * face.vAxis[2],
-              );
-              const dot = THREE.MathUtils.clamp(
-                centerDir.x * nx + centerDir.y * ny + centerDir.z * nz,
-                -1,
-                1,
-              );
-              const angle = Math.acos(dot);
-              if (angle > angularRadius) {
-                angularRadius = angle;
-              }
-            }
-          }
-
-          this.patches.push({
-            faceIdx: f,
-            pu,
-            pv,
-            mesh,
-            geometry,
-            centerDir,
-            angularRadius,
-            sinAngR: Math.sin(angularRadius),
-            cosAngR: Math.cos(angularRadius),
-          });
-        }
-      }
+      this.pool.push({
+        mesh,
+        geometry,
+        owner: null,
+        visibleThisFrame: false,
+      });
     }
 
     // Single-draw Orbital Planet Mesh (6 faces * 32x32 segments, simple Lambert vertex-colored terrain)
@@ -626,16 +588,23 @@ export class PlanetTerrainManager {
             vec3 sunCol = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.62, 0.36), sunsetT * 0.72);
             skyCol += sunCol * (sunHalo + sunDisc * 1.35) * smoothstep(-0.18, 0.12, camSun) * smoothstep(-0.08, 0.06, elev);
 
-            // Seamless drifting fluffy clouds overhead
+            // Seamless drifting layered clouds overhead with sunlit rim & soft underside shading
             float cloudHoriz = smoothstep(0.02, 0.28, elev);
             if (cloudHoriz > 0.001) {
               vec3 drift = vec3(uTime * 0.014, 0.0, uTime * 0.006);
-              float cN = cFbm3(rayDir * 3.4 + upDir * 1.1 + drift);
-              float cMask = smoothstep(0.49, 0.76, cN) * cloudHoriz * 0.78;
-              float cLight = 0.72 + 0.28 * pow(sunAlign, 2.0);
-              vec3 dayCloud = mix(vec3(0.46, 0.54, 0.64), vec3(0.76, 0.80, 0.84) * cLight, smoothstep(0.48, 0.72, cN));
-              dayCloud = mix(dayCloud, vec3(0.90, 0.60, 0.42), sunsetT * (0.45 + 0.45 * sunAlign));
-              vec3 nightCloud = vec3(0.09, 0.13, 0.22);
+              vec3 cCoord = rayDir * 3.4 + upDir * 1.1 + drift;
+              float cN = cFbm3(cCoord);
+              float cEdge = smoothstep(0.46, 0.78, cN);
+              float cCore = smoothstep(0.58, 0.88, cN);
+              float cMask = cEdge * cloudHoriz * 0.84;
+              float sunRim = pow(sunAlign, 4.0) * (1.0 - cCore * 0.65);
+              float cLight = 0.76 + 0.24 * pow(sunAlign, 2.0);
+              vec3 underCol = vec3(0.38, 0.47, 0.59);
+              vec3 topCol = vec3(0.84, 0.87, 0.90) * cLight;
+              vec3 dayCloud = mix(underCol, topCol, smoothstep(0.46, 0.72, cN));
+              dayCloud += vec3(0.95, 0.88, 0.74) * (sunRim * 0.34);
+              dayCloud = mix(dayCloud, vec3(0.94, 0.62, 0.42), sunsetT * (0.42 + 0.50 * sunAlign));
+              vec3 nightCloud = mix(vec3(0.06, 0.09, 0.17), vec3(0.14, 0.19, 0.30), cCore);
               vec3 cloudCol = mix(nightCloud, dayCloud, dayT);
               skyCol = mix(skyCol, cloudCol, cMask);
             }
@@ -726,12 +695,16 @@ export class PlanetTerrainManager {
           hazeCol = mix(hazeCol, uColorSunset, terminator * 0.58);
           vec3 outCol = hazeCol * (fresnel * mix(0.08, 0.85, dayMask));
 
-          // Soft orbital cloud bands rotating gently over the planet
+          // Layered orbital cloud bands with warm terminator rim lighting
           vec3 cp = normW * 3.2 + vec3(uTime * 0.012, 0.0, uTime * 0.005);
-          float cN = 0.64 * cNoise3(cp) + 0.36 * cNoise3(cp * 2.15 + vec3(3.7, 8.2, 1.9));
-          float cMask = smoothstep(0.50, 0.78, cN) * 0.42;
-          vec3 cloudCol = mix(vec3(0.10, 0.14, 0.24), vec3(0.92, 0.94, 0.98), dayMask);
-          cloudCol = mix(cloudCol, uColorSunset, terminator * 0.45);
+          float cBase = cNoise3(cp);
+          float cWisp = cNoise3(cp * 2.35 + vec3(3.7, 8.2, 1.9));
+          float cN = 0.62 * cBase + 0.38 * cWisp;
+          float cMask = smoothstep(0.48, 0.77, cN) * 0.50;
+          float cLit = smoothstep(0.48, 0.74, cN);
+          vec3 cloudDay = mix(vec3(0.68, 0.76, 0.86), vec3(0.95, 0.96, 0.99), cLit);
+          vec3 cloudCol = mix(vec3(0.09, 0.13, 0.22), cloudDay, dayMask);
+          cloudCol = mix(cloudCol, uColorSunset, terminator * (0.40 + 0.28 * (1.0 - cLit)));
           outCol += cloudCol * cMask;
 
           gl_FragColor = vec4(outCol * fadeIn, 1.0);
@@ -763,14 +736,14 @@ export class PlanetTerrainManager {
   }
 
   public get patchCount(): number {
-    return this.patches.length;
+    return this.pool.length;
   }
 
   public getVisiblePatchCount(): number {
     if (this.orbitalMesh.visible) return 1;
     let count = 0;
-    for (let i = 0; i < this.patches.length; i++) {
-      if (this.patches[i].mesh.visible) count++;
+    for (let i = 0; i < this.pool.length; i++) {
+      if (this.pool[i].mesh.visible) count++;
     }
     return count;
   }
@@ -803,13 +776,16 @@ export class PlanetTerrainManager {
     this.atmosphereHazeMesh.visible = true;
     this.moonMesh.visible = true;
 
-    for (let i = 0; i < this.patches.length; i++) {
-      const m = this.patches[i].mesh;
+    const warmupCount = Math.min(this.pool.length, 6);
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i].mesh;
       this.warmupSavedPatchVisible.push(m.visible);
       this.warmupSavedPatchShadow.push(m.receiveShadow);
-      m.visible = true;
-      // Ensure both shadowed and unshadowed terrain shader variants compile
-      m.receiveShadow = i === 0 ? false : shadowsEnabled;
+      if (i < warmupCount && this.pool[i].owner?.state === 'ready') {
+        m.visible = true;
+        // Ensure both shadowed and unshadowed terrain shader variants compile
+        m.receiveShadow = i === 0 ? false : shadowsEnabled;
+      }
     }
   }
 
@@ -819,8 +795,8 @@ export class PlanetTerrainManager {
     this.atmosphereMesh.visible = this.warmupSavedAtmoVisible;
     this.atmosphereHazeMesh.visible = this.warmupSavedAtmoHazeVisible;
     this.moonMesh.visible = this.warmupSavedMoonVisible;
-    for (let i = 0; i < this.patches.length; i++) {
-      const m = this.patches[i].mesh;
+    for (let i = 0; i < this.pool.length; i++) {
+      const m = this.pool[i].mesh;
       if (i < this.warmupSavedPatchVisible.length) {
         m.visible = this.warmupSavedPatchVisible[i];
         m.receiveShadow = this.warmupSavedPatchShadow[i];
@@ -975,7 +951,7 @@ export class PlanetTerrainManager {
         vTerrainData = aTerrainData;
         vHeightFactor = clamp((length(planetWp.xyz) - uPlanetRadius) * uInvMaxHeight, -1.0, 1.0);
         vCamDist = distance(cameraPosition, planetWp.xyz);
-        vDetailFade = 1.0 - smoothstep(70.0, 120.0, vCamDist);`,
+        vDetailFade = 1.0 - smoothstep(65.0, 118.0, vCamDist);`,
       );
 
     let frag = shader.fragmentShader
@@ -1102,6 +1078,31 @@ export class PlanetTerrainManager {
         );
         diffuseColor.rgb = mix(diffuseColor.rgb, iceCol, iceBlend);
 
+        // Subtle wet darker shoreline band where beach meets turquoise water
+        if (uDiagNoTexture < 0.5 && vTerrainData.z >= 0.40 && vTerrainData.z <= 0.58 && polarMask < 0.95) {
+          mediump float wetBand = (1.0 - smoothstep(0.41, 0.57, vTerrainData.z)) * smoothstep(0.38, 0.43, vTerrainData.z) * (1.0 - polarMask);
+          diffuseColor.rgb *= mix(1.0, 0.72, wetBand * 0.75);
+        }
+
+        // Slope-driven sedimentary rock strata & exposed cliff faces (ZERO extra texture reads)
+        if (uDiagNoPixelBiome < 0.5 && uDiagNoTexture < 0.5 && vTerrainData.z > 0.42 && iceBlend < 0.92) {
+          mediump float surfSlope = 1.0 - max(0.0, dot(normalize(vPlanetNormal), normalize(vPlanetUp)));
+          mediump float cliffMask = smoothstep(0.09, 0.29, surfSlope) * smoothstep(0.42, 0.52, vTerrainData.z) * (1.0 - iceBlend * 0.85);
+          if (cliffMask > 0.002) {
+            highp float radialAlt = length(vPlanetPos);
+            mediump float strataCoord = radialAlt * 0.72 + (noiseVal.r - 0.5) * 3.8 + (noiseVal.g - 0.5) * 1.4;
+            mediump float bandA = 0.5 + 0.5 * sin(strataCoord * 2.6);
+            mediump float bandB = 0.5 + 0.5 * sin(strataCoord * 6.1 + noiseVal.r * 2.4);
+            mediump vec3 slateRock = vec3(0.36, 0.34, 0.33);
+            mediump vec3 warmStrata = vec3(0.55, 0.41, 0.31);
+            mediump vec3 paleSediment = vec3(0.62, 0.57, 0.49);
+            mediump vec3 cliffCol = mix(slateRock, warmStrata, smoothstep(0.22, 0.78, bandA));
+            cliffCol = mix(cliffCol, paleSediment, smoothstep(0.65, 0.94, bandB) * 0.42);
+            cliffCol *= mix(0.84, 1.12, noiseVal.g);
+            diffuseColor.rgb = mix(diffuseColor.rgb, cliffCol, cliffMask * 0.92);
+          }
+        }
+
         // Subtle ocean shimmer + animated shoreline foam on unfrozen coasts
         if (uDiagNoTexture < 0.5 && vTerrainData.z < 0.56 && polarMask < 0.99) {
           mediump float unfrozen = 1.0 - polarMask;
@@ -1216,6 +1217,11 @@ export class PlanetTerrainManager {
     frag = frag.replace(
       '#include <fog_fragment>',
       `#include <fog_fragment>
+      if (uSkyAtmoLight.w > 0.05 && vCamDist > 30.0) {
+        mediump float aerialT = smoothstep(32.0, max(uHorizonFogParams.y, 130.0), vCamDist) * min(0.26, uSkyAtmoLight.w * 0.28);
+        mediump vec3 aerialCol = mix(uHorizonFogColor, uSkyAtmoLight.rgb * 1.35 + vec3(0.08, 0.12, 0.18), 0.55);
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, aerialCol, aerialT);
+      }
       if (uHorizonFogParams.z > 0.001) {
         mediump float hFogFactor = smoothstep(uHorizonFogParams.x, uHorizonFogParams.y, vCamDist) * uHorizonFogParams.z;
         gl_FragColor.rgb = mix(gl_FragColor.rgb, uHorizonFogColor, hFogFactor);
@@ -1233,8 +1239,8 @@ export class PlanetTerrainManager {
     }
     if (!this.terrainNoLighting) {
       const mat = this.getActiveLitTerrainMaterial();
-      for (let i = 0; i < this.patches.length; i++) {
-        this.patches[i].mesh.material = mat;
+      for (let i = 0; i < this.pool.length; i++) {
+        this.pool[i].mesh.material = mat;
       }
     }
     this.syncOrbitalMaterial();
@@ -1246,8 +1252,8 @@ export class PlanetTerrainManager {
     const mat = disabled
       ? this.unlitTerrainMaterial
       : this.getActiveLitTerrainMaterial();
-    for (let i = 0; i < this.patches.length; i++) {
-      this.patches[i].mesh.material = mat;
+    for (let i = 0; i < this.pool.length; i++) {
+      this.pool[i].mesh.material = mat;
     }
     this.syncOrbitalMaterial();
   }
@@ -1290,28 +1296,28 @@ export class PlanetTerrainManager {
     this.lastCullValid = false;
     this.syncOrbitalMaterial();
     if (disabled) {
-      for (let i = 0; i < this.patches.length; i++) {
-        this.patches[i].mesh.receiveShadow = false;
+      for (let i = 0; i < this.pool.length; i++) {
+        this.pool[i].mesh.receiveShadow = false;
       }
       return;
     }
     if (this.hasShadowFocus) {
       this.applyPatchShadowMask(this.lastShadowFocus);
     } else {
-      for (let i = 0; i < this.patches.length; i++) {
-        this.patches[i].mesh.receiveShadow = true;
+      for (let i = 0; i < this.pool.length; i++) {
+        this.pool[i].mesh.receiveShadow = true;
       }
     }
   }
 
   private applyPatchShadowMask(shadowFocus: THREE.Vector3): void {
-    for (let i = 0; i < this.patches.length; i++) {
-      const patch = this.patches[i];
+    for (let i = 0; i < this.pool.length; i++) {
+      const slot = this.pool[i];
       if (this.noReceiveShadow) {
-        patch.mesh.receiveShadow = false;
+        slot.mesh.receiveShadow = false;
       } else {
-        const bs = patch.geometry.boundingSphere;
-        patch.mesh.receiveShadow = bs
+        const bs = slot.geometry.boundingSphere;
+        slot.mesh.receiveShadow = bs
           ? bs.center.distanceTo(shadowFocus) <= bs.radius + 60
           : true;
       }
@@ -1504,7 +1510,7 @@ export class PlanetTerrainManager {
       v = THREE.MathUtils.clamp(v + dv, -1, 1);
     }
 
-    const grid = PATCH_SUBDIV * PATCH_SEGMENTS;
+    const grid = (1 << this.quadMaxDepth) * PATCH_SEGMENTS;
     const gu = (u + 1) * 0.5 * grid;
     const gv = (v + 1) * 0.5 * grid;
     const i = Math.min(Math.max(Math.floor(gu), 0), grid - 1);
@@ -1595,7 +1601,7 @@ export class PlanetTerrainManager {
     out: THREE.Vector3,
   ): THREE.Vector3 {
     const face = CUBE_FACES[faceIdx];
-    const grid = PATCH_SUBDIV * PATCH_SEGMENTS;
+    const grid = (1 << this.quadMaxDepth) * PATCH_SEGMENTS;
     const cu = THREE.MathUtils.clamp(u, -1, 1);
     const cv = THREE.MathUtils.clamp(v, -1, 1);
     const gu = (cu + 1) * 0.5 * grid;
@@ -1723,14 +1729,21 @@ export class PlanetTerrainManager {
     ) {
       this.syncOrbitalMaterial();
       this.orbitalMesh.visible = true;
-      for (let i = 0; i < this.patches.length; i++) {
-        this.patches[i].mesh.visible = false;
+      for (let i = 0; i < this.pool.length; i++) {
+        this.pool[i].mesh.visible = false;
+        this.pool[i].visibleThisFrame = false;
       }
       this.lastCullValid = false;
       return;
     }
 
+    const busyStreaming =
+      this.hasUnfinishedTransition ||
+      this.pendingBuildQueue.length > 0 ||
+      this.workerInFlight > 0;
+
     if (
+      !busyStreaming &&
       this.lastCullValid &&
       camera &&
       cameraPos.distanceToSquared(this.lastCullCamPos) < 0.0225 &&
@@ -1741,14 +1754,22 @@ export class PlanetTerrainManager {
     }
 
     this.orbitalMesh.visible = false;
-    const applyHorizon = camDist > this.params.planetRadius;
+    this.quadFrameIndex++;
+    this.pendingBuildQueue.length = 0;
+    this.pendingBuildSet.clear();
+    this.hasUnfinishedTransition = false;
 
+    for (let i = 0; i < this.pool.length; i++) {
+      this.pool[i].visibleThisFrame = false;
+    }
+
+    const applyHorizon = camDist > this.params.planetRadius;
     let horizonAngle = Math.PI;
     let cosH = -1;
     let sinH = 0;
     if (applyHorizon) {
       _camDir.copy(cameraPos).divideScalar(camDist);
-      horizonAngle = Math.acos(this.params.planetRadius / camDist) + 0.05;
+      horizonAngle = Math.acos(this.params.planetRadius / camDist) + 0.03;
       cosH = Math.cos(horizonAngle);
       sinH = Math.sin(horizonAngle);
     }
@@ -1762,26 +1783,43 @@ export class PlanetTerrainManager {
       _cullFrustum.setFromProjectionMatrix(_cullProjScreenMatrix);
     }
 
-    for (let i = 0; i < this.patches.length; i++) {
-      const patch = this.patches[i];
-      let visible = true;
-      if (applyHorizon && horizonAngle + patch.angularRadius < Math.PI) {
-        visible =
-          _camDir.dot(patch.centerDir) >=
-          cosH * patch.cosAngR - sinH * patch.sinAngR;
+    const hasCamera = Boolean(camera);
+    for (let f = 0; f < this.roots.length; f++) {
+      this.traverseQuadNode(
+        this.roots[f],
+        cameraPos,
+        shadowRef,
+        hasCamera,
+        applyHorizon,
+        horizonAngle,
+        cosH,
+        sinH,
+      );
+    }
+
+    // Apply final visibility state cleanly in one pass
+    for (let i = 0; i < this.pool.length; i++) {
+      const slot = this.pool[i];
+      slot.mesh.visible = slot.visibleThisFrame;
+    }
+
+    // Dispatch closest-first pending builds to worker (or time-bounded sync fallback)
+    if (this.pendingBuildQueue.length > 0) {
+      if (this.pendingBuildQueue.length > 1) {
+        this.pendingBuildQueue.sort((a, b) => a.priorityDist - b.priorityDist);
       }
-      if (visible && camera && patch.geometry.boundingSphere) {
-        visible = _cullFrustum.intersectsSphere(patch.geometry.boundingSphere);
-      }
-      patch.mesh.visible = visible;
-      if (visible) {
-        if (this.noReceiveShadow) {
-          patch.mesh.receiveShadow = false;
-        } else {
-          const bs = patch.geometry.boundingSphere;
-          patch.mesh.receiveShadow = bs
-            ? bs.center.distanceTo(shadowRef) <= bs.radius + 60
-            : true;
+      if (this.ensureTerrainWorker()) {
+        this.pumpWorkerQueue();
+      } else {
+        const maxSyncPerFrame = 2;
+        let built = 0;
+        for (let i = 0; i < this.pendingBuildQueue.length && built < maxSyncPerFrame; i++) {
+          const node = this.pendingBuildQueue[i];
+          if (node.state === 'ready' && node.slotIdx >= 0) continue;
+          const slotIdx = this.acquireSlot(node);
+          if (slotIdx < 0) break;
+          this.buildNodeIntoSlot(node, slotIdx);
+          built++;
         }
       }
     }
@@ -1790,7 +1828,7 @@ export class PlanetTerrainManager {
       this.lastCullCamPos.copy(cameraPos);
       this.lastCullCamQuat.copy(camera.quaternion);
       this.lastCullFocusPos.copy(shadowRef);
-      this.lastCullValid = true;
+      this.lastCullValid = !this.hasUnfinishedTransition && this.pendingBuildQueue.length === 0;
     }
   }
 
@@ -1910,174 +1948,327 @@ export class PlanetTerrainManager {
     return [outX / outLen, outY / outLen, outZ / outLen];
   }
 
-  private buildSinglePatch(patchIdx: number): void {
-    const patch = this.patches[patchIdx];
-    const { planetRadius, maxHeight, noiseScale, seaLevel } = this.params;
-    const safeMaxH = Math.max(maxHeight, 0.001);
-    const seaFloorH = seaLevel * maxHeight;
-    const patchSpan = 2 / PATCH_SUBDIV;
+  private createQuadNode(
+    faceIdx: number,
+    depth: number,
+    uStart: number,
+    vStart: number,
+    patchSpan: number,
+    parent: QuadNode | null,
+  ): QuadNode {
+    const face = CUBE_FACES[faceIdx];
+    const uMid = uStart + patchSpan * 0.5;
+    const vMid = vStart + patchSpan * 0.5;
+    const cMid = spherifyCubePoint(
+      face.normal[0] + uMid * face.uAxis[0] + vMid * face.vAxis[0],
+      face.normal[1] + uMid * face.uAxis[1] + vMid * face.vAxis[1],
+      face.normal[2] + uMid * face.uAxis[2] + vMid * face.vAxis[2],
+    );
+    const centerDir = new THREE.Vector3(cMid.nx, cMid.ny, cMid.nz).normalize();
 
-    const face = CUBE_FACES[patch.faceIdx];
-    const uStart = -1 + patch.pu * patchSpan;
-    const vStart = -1 + patch.pv * patchSpan;
+    let angularRadius = 0;
+    const corners = [
+      [uStart, vStart],
+      [uStart + patchSpan, vStart],
+      [uStart, vStart + patchSpan],
+      [uStart + patchSpan, vStart + patchSpan],
+      [uMid, vStart],
+      [uMid, vStart + patchSpan],
+      [uStart, vMid],
+      [uStart + patchSpan, vMid],
+    ];
+    for (let c = 0; c < corners.length; c++) {
+      const cu = corners[c][0];
+      const cv = corners[c][1];
+      const p = spherifyCubePoint(
+        face.normal[0] + cu * face.uAxis[0] + cv * face.vAxis[0],
+        face.normal[1] + cu * face.uAxis[1] + cv * face.vAxis[1],
+        face.normal[2] + cu * face.uAxis[2] + cv * face.vAxis[2],
+      );
+      const dot = THREE.MathUtils.clamp(
+        centerDir.x * p.nx + centerDir.y * p.ny + centerDir.z * p.nz,
+        -1,
+        1,
+      );
+      const ang = Math.acos(dot);
+      if (ang > angularRadius) angularRadius = ang;
+    }
 
-    const posAttr = patch.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const colAttr = patch.geometry.getAttribute('color') as THREE.BufferAttribute;
-    const normAttr = patch.geometry.getAttribute('normal') as THREE.BufferAttribute;
-    const dataAttr = patch.geometry.getAttribute('aTerrainData') as THREE.BufferAttribute;
-    const morphAttr = patch.geometry.getAttribute('aMorph') as THREE.BufferAttribute;
+    const r = this.params.planetRadius;
+    const nodeWorldRadius = r * Math.sin(Math.min(Math.PI * 0.5, angularRadius)) + Math.max(this.params.maxHeight, 2);
+    const nodeWorldEdge = r * patchSpan * 0.785;
+    const skirtDepth = Math.max(1.2, nodeWorldEdge * 0.05);
 
-    const positions = posAttr.array as Float32Array;
-    const colors = colAttr.array as Float32Array;
-    const normals = normAttr.array as Float32Array;
-    const terrainData = dataAttr.array as Float32Array;
-    const morphs = morphAttr.array as Float32Array;
+    const node: QuadNode = {
+      id: this.nextNodeId++,
+      faceIdx,
+      depth,
+      uStart,
+      vStart,
+      patchSpan,
+      skirtDepth,
+      centerDir,
+      angularRadius,
+      sinAngR: Math.sin(angularRadius),
+      cosAngR: Math.cos(angularRadius),
+      nodeWorldRadius,
+      parent,
+      children: null,
+      state: 'empty',
+      slotIdx: -1,
+      lastUsedFrame: 0,
+      priorityDist: 0,
+    };
+    this.nodeById.set(node.id, node);
+    return node;
+  }
 
-    let vi = 0;
-    for (let py = 0; py <= PATCH_SEGMENTS; py++) {
-      const v = vStart + (py / PATCH_SEGMENTS) * patchSpan;
-      for (let px = 0; px <= PATCH_SEGMENTS; px++) {
-        const u = uStart + (px / PATCH_SEGMENTS) * patchSpan;
+  private ensureChildren(node: QuadNode): [QuadNode, QuadNode, QuadNode, QuadNode] {
+    if (node.children) return node.children;
+    const half = node.patchSpan * 0.5;
+    const d = node.depth + 1;
+    const children: [QuadNode, QuadNode, QuadNode, QuadNode] = [
+      this.createQuadNode(node.faceIdx, d, node.uStart, node.vStart, half, node),
+      this.createQuadNode(node.faceIdx, d, node.uStart + half, node.vStart, half, node),
+      this.createQuadNode(node.faceIdx, d, node.uStart, node.vStart + half, half, node),
+      this.createQuadNode(node.faceIdx, d, node.uStart + half, node.vStart + half, half, node),
+    ];
+    node.children = children;
+    return children;
+  }
 
-        const cx = face.normal[0] + u * face.uAxis[0] + v * face.vAxis[0];
-        const cy = face.normal[1] + u * face.uAxis[1] + v * face.vAxis[1];
-        const cz = face.normal[2] + u * face.uAxis[2] + v * face.vAxis[2];
+  private queueNodeBuild(node: QuadNode, dist: number): void {
+    node.priorityDist = dist;
+    node.lastUsedFrame = this.quadFrameIndex;
+    this.hasUnfinishedTransition = true;
+    if (node.state === 'queued' || this.pendingBuildSet.has(node.id)) return;
+    this.pendingBuildSet.add(node.id);
+    this.pendingBuildQueue.push(node);
+  }
 
-        const { nx, ny, nz } = spherifyCubePoint(cx, cy, cz);
-        const rawH = getPlanetTerrainHeight(
-          nx,
-          ny,
-          nz,
-          planetRadius,
-          noiseScale,
-          maxHeight,
-        );
-        const h = Math.max(rawH, seaFloorH);
-        const r = planetRadius + h;
+  private markSlotVisible(node: QuadNode, shadowRef: THREE.Vector3): void {
+    if (node.slotIdx < 0) return;
+    const slot = this.pool[node.slotIdx];
+    slot.visibleThisFrame = true;
+    if (this.noReceiveShadow) {
+      slot.mesh.receiveShadow = false;
+    } else {
+      const bs = slot.geometry.boundingSphere;
+      slot.mesh.receiveShadow = bs
+        ? bs.center.distanceTo(shadowRef) <= bs.radius + 60
+        : true;
+    }
+  }
 
-        _patchRGrid[vi] = r;
-        positions[vi * 3] = nx * r;
-        positions[vi * 3 + 1] = ny * r;
-        positions[vi * 3 + 2] = nz * r;
-
-        const [snx, sny, snz] = this.computeSmoothTerrainNormal(
-          nx,
-          ny,
-          nz,
-          planetRadius,
-          noiseScale,
-          maxHeight,
-          seaLevel,
-          rawH,
-        );
-        normals[vi * 3] = snx;
-        normals[vi * 3 + 1] = sny;
-        normals[vi * 3 + 2] = snz;
-        _patchNGrid[vi * 3] = snx;
-        _patchNGrid[vi * 3 + 1] = sny;
-        _patchNGrid[vi * 3 + 2] = snz;
-
-        const rawHeightNorm = THREE.MathUtils.clamp(rawH / safeMaxH, -1, 1);
-        getBiomeColor(
-          nx,
-          ny,
-          nz,
-          rawHeightNorm,
-          seaLevel,
-          this.tempColor,
-          _biomeSample,
-          false,
-        );
-
-        colors[vi * 3] = this.tempColor.r;
-        colors[vi * 3 + 1] = this.tempColor.g;
-        colors[vi * 3 + 2] = this.tempColor.b;
-
-        const dotSlope = THREE.MathUtils.clamp(
-          snx * nx + sny * ny + snz * nz,
-          0,
-          1,
-        );
-        const grassCov =
-          getGrassCoverage(
-            _biomeSample.T,
-            _biomeSample.M,
-            rawHeightNorm,
-            seaLevel,
-          ) * smoothstep(0.8, 0.92, dotSlope);
-
-        const snowLine = THREE.MathUtils.lerp(0.48, 0.90, _biomeSample.T);
-        const snowDriver = THREE.MathUtils.clamp(
-          (rawHeightNorm - (snowLine - 0.18)) / 0.36,
-          0,
-          1,
-        );
-        const shoreDriver = THREE.MathUtils.clamp(
-          (rawHeightNorm - (seaLevel - 0.05)) / 0.12,
-          0,
-          1,
-        );
-        const polarDriver = THREE.MathUtils.clamp(
-          (0.28 - _biomeSample.T) / 0.25,
-          0,
-          1,
-        );
-
-        terrainData[vi * 4] = grassCov;
-        terrainData[vi * 4 + 1] = snowDriver;
-        terrainData[vi * 4 + 2] = shoreDriver;
-        terrainData[vi * 4 + 3] = polarDriver;
-        vi++;
+  private traverseQuadNode(
+    node: QuadNode,
+    cameraPos: THREE.Vector3,
+    shadowRef: THREE.Vector3,
+    hasCamera: boolean,
+    applyHorizon: boolean,
+    horizonAngle: number,
+    cosH: number,
+    sinH: number,
+  ): void {
+    // Horizon culling
+    if (applyHorizon && horizonAngle + node.angularRadius < Math.PI) {
+      const dot = _camDir.dot(node.centerDir);
+      if (dot < cosH * node.cosAngR - sinH * node.sinAngR) {
+        return;
       }
     }
 
-    // Second fast pass: compute half-resolution geomorph targets (zero border cracks)
-    const stride = PATCH_SEGMENTS + 1;
-    let mi = 0;
-    for (let py = 0; py <= PATCH_SEGMENTS; py++) {
-      const oddY = (py & 1) === 1;
-      for (let px = 0; px <= PATCH_SEGMENTS; px++) {
-        const oddX = (px & 1) === 1;
-        let idxA = mi;
-        let idxB = mi;
-        if (oddX && !oddY) {
-          idxA = mi - 1;
-          idxB = mi + 1;
-        } else if (!oddX && oddY) {
-          idxA = mi - stride;
-          idxB = mi + stride;
-        } else if (oddX && oddY) {
-          // Matches quad diagonal tr (px+1, py-1) <-> bl (px-1, py+1)
-          idxA = (py - 1) * stride + (px + 1);
-          idxB = (py + 1) * stride + (px - 1);
+    // Frustum culling using accurate bounding sphere if built, or conservative analytic sphere
+    if (hasCamera) {
+      const slot = node.slotIdx >= 0 ? this.pool[node.slotIdx] : null;
+      const bs = slot && node.state === 'ready' ? slot.geometry.boundingSphere : null;
+      if (bs) {
+        if (!_cullFrustum.intersectsSphere(bs)) return;
+      } else {
+        const surfR = this.params.planetRadius + this.params.maxHeight * 0.35;
+        _quadSphere.center.copy(node.centerDir).multiplyScalar(surfR);
+        _quadSphere.radius = node.nodeWorldRadius + node.skirtDepth;
+        if (!_cullFrustum.intersectsSphere(_quadSphere)) return;
+      }
+    }
+
+    node.lastUsedFrame = this.quadFrameIndex;
+
+    const r = this.params.planetRadius + this.params.maxHeight * 0.35;
+    _nodeCenterWorld.copy(node.centerDir).multiplyScalar(r);
+    const camDistToNode = cameraPos.distanceTo(_nodeCenterWorld);
+    const focusDistToNode = shadowRef.distanceTo(_nodeCenterWorld);
+    const dist = Math.min(camDistToNode, focusDistToNode);
+
+    const hasChildren = node.children !== null;
+    const wantSplit =
+      node.depth < this.quadMaxDepth &&
+      (hasChildren
+        ? dist < node.nodeWorldRadius * QUAD_MERGE_FACTOR
+        : dist < node.nodeWorldRadius * QUAD_SPLIT_FACTOR);
+
+    if (wantSplit) {
+      const children = this.ensureChildren(node);
+      let allReady = true;
+      for (let c = 0; c < 4; c++) {
+        const ch = children[c];
+        ch.lastUsedFrame = this.quadFrameIndex;
+        if (ch.state !== 'ready' || ch.slotIdx < 0) {
+          allReady = false;
+          this.queueNodeBuild(ch, dist);
         }
+      }
 
-        const halfR = 0.5 * (_patchRGrid[idxA] + _patchRGrid[idxB]);
-        let hnx = _patchNGrid[idxA * 3] + _patchNGrid[idxB * 3];
-        let hny = _patchNGrid[idxA * 3 + 1] + _patchNGrid[idxB * 3 + 1];
-        let hnz = _patchNGrid[idxA * 3 + 2] + _patchNGrid[idxB * 3 + 2];
-        const hnLen = Math.hypot(hnx, hny, hnz) || 1;
-        hnx /= hnLen;
-        hny /= hnLen;
-        hnz /= hnLen;
+      if (allReady) {
+        for (let c = 0; c < 4; c++) {
+          this.traverseQuadNode(
+            children[c],
+            cameraPos,
+            shadowRef,
+            hasCamera,
+            applyHorizon,
+            horizonAngle,
+            cosH,
+            sinH,
+          );
+        }
+        return;
+      }
 
-        morphs[mi * 4] = halfR - _patchRGrid[mi];
-        morphs[mi * 4 + 1] = hnx;
-        morphs[mi * 4 + 2] = hny;
-        morphs[mi * 4 + 3] = hnz;
-        mi++;
+      // Keep parent visible until all 4 children finish building (zero holes)
+      if (node.state === 'ready' && node.slotIdx >= 0) {
+        this.markSlotVisible(node, shadowRef);
+      } else {
+        this.queueNodeBuild(node, dist);
+      }
+      return;
+    }
+
+    if (node.state === 'ready' && node.slotIdx >= 0) {
+      this.markSlotVisible(node, shadowRef);
+      return;
+    }
+
+    // If parent slot was evicted earlier, keep ready children visible while parent rebuilds
+    this.queueNodeBuild(node, dist);
+    if (hasChildren && node.children) {
+      let childrenReady = true;
+      for (let c = 0; c < 4; c++) {
+        if (node.children[c].state !== 'ready' || node.children[c].slotIdx < 0) {
+          childrenReady = false;
+          break;
+        }
+      }
+      if (childrenReady) {
+        for (let c = 0; c < 4; c++) {
+          node.children[c].lastUsedFrame = this.quadFrameIndex;
+          this.markSlotVisible(node.children[c], shadowRef);
+        }
       }
     }
+  }
+
+  private acquireSlot(node: QuadNode): number {
+    if (node.slotIdx >= 0) return node.slotIdx;
+
+    // 1. Prefer an unused free slot
+    for (let i = 0; i < this.pool.length; i++) {
+      if (this.pool[i].owner === null) {
+        this.pool[i].owner = node;
+        node.slotIdx = i;
+        return i;
+      }
+    }
+
+    // 2. Evict least-recently-used non-root, non-visible, non-queued slot
+    let bestIdx = -1;
+    let oldestFrame = Infinity;
+    let deepestDepth = -1;
+    for (let i = 0; i < this.pool.length; i++) {
+      const slot = this.pool[i];
+      const owner = slot.owner;
+      if (!owner) continue;
+      if (owner.depth === 0) continue; // keep all 6 roots permanently resident
+      if (slot.visibleThisFrame) continue;
+      if (owner.state === 'queued') continue;
+      if (
+        owner.lastUsedFrame < oldestFrame ||
+        (owner.lastUsedFrame === oldestFrame && owner.depth > deepestDepth)
+      ) {
+        oldestFrame = owner.lastUsedFrame;
+        deepestDepth = owner.depth;
+        bestIdx = i;
+      }
+    }
+
+    if (bestIdx < 0) return -1;
+
+    const evicted = this.pool[bestIdx].owner;
+    if (evicted) {
+      evicted.slotIdx = -1;
+      evicted.state = 'empty';
+    }
+    this.pool[bestIdx].owner = node;
+    this.pool[bestIdx].mesh.visible = false;
+    this.pool[bestIdx].visibleThisFrame = false;
+    node.slotIdx = bestIdx;
+    return bestIdx;
+  }
+
+  private buildNodeIntoSlot(node: QuadNode, slotIdx: number): void {
+    const slot = this.pool[slotIdx];
+    const posAttr = slot.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const colAttr = slot.geometry.getAttribute('color') as THREE.BufferAttribute;
+    const normAttr = slot.geometry.getAttribute('normal') as THREE.BufferAttribute;
+    const dataAttr = slot.geometry.getAttribute('aTerrainData') as THREE.BufferAttribute;
+    const morphAttr = slot.geometry.getAttribute('aMorph') as THREE.BufferAttribute;
+
+    fillTerrainPatchBuffers(
+      node.faceIdx,
+      node.uStart,
+      node.vStart,
+      node.patchSpan,
+      node.skirtDepth,
+      this.params,
+      posAttr.array as Float32Array,
+      normAttr.array as Float32Array,
+      colAttr.array as Float32Array,
+      dataAttr.array as Float32Array,
+      morphAttr.array as Float32Array,
+      _patchRGrid,
+      _patchNGrid,
+    );
 
     posAttr.needsUpdate = true;
     colAttr.needsUpdate = true;
     normAttr.needsUpdate = true;
     dataAttr.needsUpdate = true;
     morphAttr.needsUpdate = true;
-    patch.geometry.computeBoundingSphere();
-    // Incremented whenever a terrain patch mesh is actually rebuilt/regenerated
-    // (0 during normal flight descent because LOD uses GPU vertex morphing on prebuilt patches).
+    slot.geometry.computeBoundingSphere();
+    node.state = 'ready';
     this.builtPatchCounter++;
+  }
+
+  private resetQuadtree(): void {
+    this.nodeById.clear();
+    this.pendingBuildQueue.length = 0;
+    this.pendingBuildSet.clear();
+    this.roots.length = 0;
+    this.nextNodeId = 1;
+    this.quadMaxDepth = getQuadtreeMaxDepth(this.params.planetRadius);
+    this.hasUnfinishedTransition = false;
+
+    for (let i = 0; i < this.pool.length; i++) {
+      const slot = this.pool[i];
+      slot.owner = null;
+      slot.visibleThisFrame = false;
+      slot.mesh.visible = false;
+    }
+
+    for (let f = 0; f < CUBE_FACES.length; f++) {
+      const rootNode = this.createQuadNode(f, 0, -1, -1, 2, null);
+      this.roots.push(rootNode);
+    }
   }
 
   private buildOrbitalFace(faceIdx: number): void {
@@ -2203,23 +2394,143 @@ export class PlanetTerrainManager {
     }
   }
 
+  private ensureTerrainWorker(): Worker | null {
+    if (this.workerDisabled || typeof Worker === 'undefined') return null;
+    if (this.terrainWorker) return this.terrainWorker;
+    try {
+      const worker = new Worker(
+        new URL('./terrainWorker.ts', import.meta.url),
+        { type: 'module' },
+      );
+      worker.onmessage = (event: MessageEvent) => {
+        const msg = event.data as {
+          type?: string;
+          generation?: number;
+          nodeId?: number;
+          positions?: Float32Array;
+          normals?: Float32Array;
+          colors?: Float32Array;
+          terrainData?: Float32Array;
+          morphs?: Float32Array;
+        };
+        if (!msg || msg.type !== 'patchBuilt') return;
+        if (msg.generation !== this.workerGeneration) return;
+        this.workerInFlight = Math.max(0, this.workerInFlight - 1);
+
+        const node = this.nodeById.get(msg.nodeId ?? -1);
+        if (
+          node &&
+          node.slotIdx >= 0 &&
+          msg.positions &&
+          msg.normals &&
+          msg.colors &&
+          msg.terrainData &&
+          msg.morphs
+        ) {
+          const slot = this.pool[node.slotIdx];
+          if (slot && slot.owner === node) {
+            const posAttr = slot.geometry.getAttribute('position') as THREE.BufferAttribute;
+            const normAttr = slot.geometry.getAttribute('normal') as THREE.BufferAttribute;
+            const colAttr = slot.geometry.getAttribute('color') as THREE.BufferAttribute;
+            const dataAttr = slot.geometry.getAttribute('aTerrainData') as THREE.BufferAttribute;
+            const morphAttr = slot.geometry.getAttribute('aMorph') as THREE.BufferAttribute;
+
+            (posAttr.array as Float32Array).set(msg.positions);
+            (normAttr.array as Float32Array).set(msg.normals);
+            (colAttr.array as Float32Array).set(msg.colors);
+            (dataAttr.array as Float32Array).set(msg.terrainData);
+            (morphAttr.array as Float32Array).set(msg.morphs);
+
+            posAttr.needsUpdate = true;
+            normAttr.needsUpdate = true;
+            colAttr.needsUpdate = true;
+            dataAttr.needsUpdate = true;
+            morphAttr.needsUpdate = true;
+            slot.geometry.computeBoundingSphere();
+            node.state = 'ready';
+            this.builtPatchCounter++;
+            this.lastCullValid = false;
+          }
+        }
+
+        this.pumpWorkerQueue();
+      };
+      worker.onerror = () => {
+        this.workerDisabled = true;
+        this.terrainWorker?.terminate();
+        this.terrainWorker = null;
+        this.workerInFlight = 0;
+        // Release any nodes stuck in 'queued' state so sync fallback can build them
+        this.nodeById.forEach((n) => {
+          if (n.state === 'queued') n.state = 'empty';
+        });
+      };
+      this.terrainWorker = worker;
+      return worker;
+    } catch {
+      this.workerDisabled = true;
+      return null;
+    }
+  }
+
+  private pumpWorkerQueue(): void {
+    const worker = this.terrainWorker;
+    if (!worker) return;
+    const maxInFlight = 4;
+    const seed = getPlanetSeed();
+    let idx = 0;
+    while (
+      this.workerInFlight < maxInFlight &&
+      idx < this.pendingBuildQueue.length
+    ) {
+      const node = this.pendingBuildQueue[idx++];
+      if (node.state === 'ready' || node.state === 'queued') continue;
+      const slotIdx = this.acquireSlot(node);
+      if (slotIdx < 0) break;
+      node.state = 'queued';
+      this.workerInFlight++;
+      worker.postMessage({
+        type: 'buildPatch',
+        generation: this.workerGeneration,
+        nodeId: node.id,
+        faceIdx: node.faceIdx,
+        uStart: node.uStart,
+        vStart: node.vStart,
+        patchSpan: node.patchSpan,
+        skirtDepth: node.skirtDepth,
+        params: {
+          planetRadius: this.params.planetRadius,
+          maxHeight: this.params.maxHeight,
+          noiseScale: this.params.noiseScale,
+          seaLevel: this.params.seaLevel,
+        },
+        seed,
+      });
+    }
+  }
+
   private scheduleRebuild(): void {
+    this.workerGeneration++;
+    this.workerInFlight = 0;
     this.rebuildPending = true;
     this.lastCullValid = false;
-    this.rebuildPatchIdx = 0;
     this.rebuildOrbFaceIdx = 0;
     this.syncShellScales();
+    this.resetQuadtree();
+
+    // Immediately build the 6 root cube faces so the planet never disappears during parameter drags
+    for (let f = 0; f < this.roots.length; f++) {
+      const rootNode = this.roots[f];
+      const slotIdx = this.acquireSlot(rootNode);
+      if (slotIdx >= 0) {
+        this.buildNodeIntoSlot(rootNode, slotIdx);
+      }
+    }
     this.stepRebuild();
   }
 
   private stepRebuild(): void {
     if (!this.rebuildPending) return;
-
-    if (this.rebuildPatchIdx < this.patches.length) {
-      this.buildSinglePatch(this.rebuildPatchIdx);
-      this.rebuildPatchIdx++;
-      return;
-    }
 
     if (this.rebuildOrbFaceIdx < CUBE_FACES.length) {
       this.buildOrbitalFace(this.rebuildOrbFaceIdx);
@@ -2232,8 +2543,15 @@ export class PlanetTerrainManager {
   }
 
   private rebuildPlanetSync(): void {
-    for (let i = 0; i < this.patches.length; i++) {
-      this.buildSinglePatch(i);
+    this.workerGeneration++;
+    this.workerInFlight = 0;
+    this.resetQuadtree();
+    for (let f = 0; f < this.roots.length; f++) {
+      const rootNode = this.roots[f];
+      const slotIdx = this.acquireSlot(rootNode);
+      if (slotIdx >= 0) {
+        this.buildNodeIntoSlot(rootNode, slotIdx);
+      }
     }
     for (let f = 0; f < CUBE_FACES.length; f++) {
       this.buildOrbitalFace(f);
@@ -2244,11 +2562,21 @@ export class PlanetTerrainManager {
   }
 
   public dispose(): void {
-    for (const patch of this.patches) {
-      this.root.remove(patch.mesh);
-      patch.geometry.dispose();
+    this.workerGeneration++;
+    if (this.terrainWorker) {
+      this.terrainWorker.terminate();
+      this.terrainWorker = null;
     }
-    this.patches.length = 0;
+    this.nodeById.clear();
+    this.pendingBuildQueue.length = 0;
+    this.pendingBuildSet.clear();
+    this.roots.length = 0;
+    for (let i = 0; i < this.pool.length; i++) {
+      const slot = this.pool[i];
+      this.root.remove(slot.mesh);
+      slot.geometry.dispose();
+    }
+    this.pool.length = 0;
     this.root.remove(this.orbitalMesh);
     this.orbitalGeometry.dispose();
     this.orbitalMaterial.dispose();

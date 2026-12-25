@@ -432,6 +432,111 @@ export function buildSimpleTreeLodGeometry(
   return mergeParts(parts);
 }
 
+/**
+ * Ultra-lightweight opaque crossed-silhouette impostor geometry (LOD2) for distant
+ * horizon trees. Uses 100% opaque vertex-colored fins (zero alphaTest/blend overdraw).
+ */
+export function buildTreeImpostorGeometry(
+  species: 'conifer' | 'broadleaf' | 'palm',
+): THREE.BufferGeometry {
+  const parts: THREE.BufferGeometry[] = [];
+
+  const addCrossFin = (
+    verts: Float32Array,
+    r: number,
+    g: number,
+    b: number,
+    tint: number,
+  ): void => {
+    const gA = new THREE.BufferGeometry();
+    gA.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    parts.push(prepPart(gA, r, g, b, tint));
+
+    const rotVerts = new Float32Array(verts.length);
+    for (let i = 0; i < verts.length; i += 3) {
+      rotVerts[i] = verts[i + 2];
+      rotVerts[i + 1] = verts[i + 1];
+      rotVerts[i + 2] = -verts[i];
+    }
+    const gB = new THREE.BufferGeometry();
+    gB.setAttribute('position', new THREE.BufferAttribute(rotVerts, 3));
+    parts.push(prepPart(gB, r, g, b, tint));
+  };
+
+  if (species === 'conifer') {
+    // Tapered pine silhouette triangle pair (6 tris total)
+    addCrossFin(
+      new Float32Array([
+        -2.75, 1.8, 0,
+        2.75, 1.8, 0,
+        0, 11.2, 0,
+      ]),
+      0.86, 0.94, 0.88, 1,
+    );
+    addCrossFin(
+      new Float32Array([
+        -0.42, -0.4, 0,
+        0.42, -0.4, 0,
+        0.30, 2.2, 0,
+        -0.42, -0.4, 0,
+        0.30, 2.2, 0,
+        -0.30, 2.2, 0,
+      ]),
+      0.34, 0.22, 0.14, 0,
+    );
+    return mergeParts(parts);
+  }
+
+  if (species === 'broadleaf') {
+    // Rounded diamond canopy silhouette + short trunk fin
+    addCrossFin(
+      new Float32Array([
+        -3.1, 5.6, 0,
+        0, 2.8, 0,
+        3.1, 5.6, 0,
+        -3.1, 5.6, 0,
+        3.1, 5.6, 0,
+        0, 8.8, 0,
+      ]),
+      0.90, 0.96, 0.88, 1,
+    );
+    addCrossFin(
+      new Float32Array([
+        -0.45, -0.4, 0,
+        0.45, -0.4, 0,
+        0.32, 3.6, 0,
+        -0.45, -0.4, 0,
+        0.32, 3.6, 0,
+        -0.32, 3.6, 0,
+      ]),
+      0.38, 0.25, 0.16, 0,
+    );
+    return mergeParts(parts);
+  }
+
+  // Palm: lean stem + flat crown silhouette fin
+  addCrossFin(
+    new Float32Array([
+      -2.6, 7.6, 0,
+      3.8, 7.6, 0,
+      0.7, 9.6, 0,
+    ]),
+    0.88, 0.96, 0.84, 1,
+  );
+  addCrossFin(
+    new Float32Array([
+      -0.38, -0.4, 0,
+      0.38, -0.4, 0,
+      0.95, 8.0, 0,
+      -0.38, -0.4, 0,
+      0.95, 8.0, 0,
+      0.28, 8.0, 0,
+    ]),
+    0.46, 0.34, 0.22, 0,
+  );
+  return mergeParts(parts);
+}
+
 // All flora materials are 100% opaque (alphaTest = 0, no discard, no alpha blending)
 // so distant LODs never generate transparent pixel overdraw.
 export function createFloraMaterial(options: {

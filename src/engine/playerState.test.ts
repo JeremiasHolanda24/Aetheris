@@ -235,4 +235,32 @@ describe('playerState.ts', () => {
     expect(fromUnknownVer.fuel).toBe(MAX_FUEL);
     expect(fromUnknownVer.hull).toBe(MAX_HULL);
   });
+
+  it('records scanned species uniquely, persists them, and loads legacy saves safely', () => {
+    const state = new PlayerState();
+    expect(state.recordScannedSpecies('conifer')).toBe(true);
+    expect(state.recordScannedSpecies('conifer')).toBe(false);
+    expect(state.recordScannedSpecies('rock')).toBe(true);
+    expect(state.hasScannedSpecies('conifer')).toBe(true);
+    expect(state.hasScannedSpecies('mushroom')).toBe(false);
+    expect(state.getScannedSpeciesCount()).toBe(2);
+    state.save();
+
+    const reloaded = new PlayerState();
+    expect(reloaded.scannedSpecies).toEqual(['conifer', 'rock']);
+
+    // Older save missing scannedSpecies loads cleanly with empty list
+    localStorage.setItem(
+      PLAYER_STORAGE_KEY,
+      JSON.stringify({
+        version: SAVE_SCHEMA_VERSION,
+        credits: 50,
+        fuel: MAX_FUEL,
+        hull: MAX_HULL,
+      }),
+    );
+    const legacy = new PlayerState();
+    expect(legacy.credits).toBe(50);
+    expect(legacy.scannedSpecies).toEqual([]);
+  });
 });

@@ -140,6 +140,7 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
     missionRefreshSeed: 0,
     activeMissions: [],
     completedOfferIds: [],
+    scannedSpecies: [],
     upgrades: {
       tankLevel: 0,
       hullLevel: 0,
@@ -205,6 +206,8 @@ export default function App() {
 
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [targetLocked, setTargetLocked] = useState(false);
+  const targetLockedRef = useRef(false);
+  const [scannerMode, setScannerMode] = useState<'scan' | 'mine'>('scan');
   const [isMuted, setIsMuted] = useState(initialSettings.muted);
   const [autoQuality, setAutoQuality] = useState(initialSettings.autoQuality);
   const [diagnostics, setDiagnostics] =
@@ -393,6 +396,28 @@ export default function App() {
         hudRef.current?.updateStationPrompt(prompt),
       onMissionMarkerFrame: (marker) =>
         hudRef.current?.updateMissionMarker(marker),
+      onCompassFrame: (
+        headingDeg,
+        stationAngle,
+        stationActive,
+        shipAngle,
+        shipActive,
+        beaconAngle,
+        beaconActive,
+        missionAngle,
+        missionActive,
+      ) =>
+        telemetryHeaderRef.current?.updateCompass(
+          headingDeg,
+          stationAngle,
+          stationActive,
+          shipAngle,
+          shipActive,
+          beaconAngle,
+          beaconActive,
+          missionAngle,
+          missionActive,
+        ),
       onOpenStoreRequested: (initialTab) => {
         setStoreInitialTab(initialTab);
         setBackpackOpen(false);
@@ -409,6 +434,14 @@ export default function App() {
         );
       },
       onCollectHudFrame: (collect) => hudRef.current?.updateCollectHud(collect),
+      onLockedTargetFrame: (target) =>
+        hudRef.current?.updateLockedTarget(target),
+      onTargetLockChange: (locked) => {
+        targetLockedRef.current = locked;
+        setTargetLocked(locked);
+      },
+      onScannerHudFrame: (scanner) => hudRef.current?.updateScannerHud(scanner),
+      onScannerModeChange: (mode) => setScannerMode(mode),
       onHudToast: showToast,
       onReentryFrame: (intensity, hideGlow) =>
         hudRef.current?.updateReentry(intensity, hideGlow),
@@ -548,11 +581,11 @@ export default function App() {
   }, [config, isMuted, autoQuality, persistSettingsNow]);
 
   const handleToggleTargetLock = useCallback(() => {
-    setTargetLocked((prev) => {
-      const next = !prev;
-      engineRef.current?.setTargetLocked(next);
-      return next;
-    });
+    engineRef.current?.setTargetLocked(!targetLockedRef.current);
+  }, []);
+
+  const handleToggleScannerMode = useCallback(() => {
+    engineRef.current?.toggleScannerMode();
   }, []);
 
   const handleTestThruster = useCallback((kind: 'ship' | 'jetpack') => {
@@ -1045,6 +1078,7 @@ export default function App() {
           visible={!titleScreenOpen && isTouchDevice && !benchmarkActive && !storeOpen}
           playerMode={telemetry.playerMode}
           characterCamera={config.characterCamera}
+          scannerMode={scannerMode}
           jetpackEnabled={telemetry.jetpackEnabled}
           dampenersEnabled={telemetry.dampenersEnabled}
           targetLocked={targetLocked}
@@ -1070,6 +1104,7 @@ export default function App() {
           onDismissPortrait={handleDismissPortrait}
           onRequestLandscapeFullscreen={handleRequestLandscapeFullscreen}
           onToggleTargetLock={handleToggleTargetLock}
+          onToggleScannerMode={handleToggleScannerMode}
           onToggleLanding={handleToggleLanding}
           onToggleCharacterCamera={handleToggleCharacterCamera}
           onToggleJetpack={handleToggleJetpack}
@@ -1092,6 +1127,7 @@ export default function App() {
             isFullscreen={isFullscreen}
             isTouchDevice={isTouchDevice}
             targetLocked={targetLocked}
+            scannerMode={scannerMode}
             isMuted={isMuted}
             dimmed={isDraggingSlider}
             hideFuelHullBars={diagnostics.noFuelHullBars}
@@ -1099,6 +1135,7 @@ export default function App() {
             onToggleBackpack={handleToggleBackpack}
             onToggleFullscreen={handleToggleFullscreen}
             onToggleTargetLock={handleToggleTargetLock}
+            onToggleScannerMode={handleToggleScannerMode}
             onToggleMute={handleToggleMute}
             onToggleCharacterCamera={handleToggleCharacterCamera}
             onToggleJetpack={handleToggleJetpack}
@@ -1155,6 +1192,7 @@ export default function App() {
 
       <ControlDock
         config={config}
+        player={telemetry.player}
         diagnostics={diagnostics}
         dockOpen={dockOpen && !benchmarkActive && !storeOpen}
         activeSliderId={activeSliderId}

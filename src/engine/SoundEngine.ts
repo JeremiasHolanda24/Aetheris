@@ -31,8 +31,10 @@ const THRUSTER_MID_GAIN_JETPACK = 1.1;
 const THRUSTER_BUS_LIMITER_THRESHOLD = -10; // dB
 const THRUSTER_BUS_LIMITER_RATIO = 3;
 
-// Os sliders aplicam o multiplicador DEPOIS de todos os limites de ganho.
-const THRUSTER_VOLUME_MAX = AUDIO_VOLUME_MAX; // 300%
+// O antigo 300% agora é o novo 100% (ganho base aplicado DEPOIS do limitador,
+// preservando exatamente a dinâmica anterior do compressor dos propulsores).
+const THRUSTER_OUTPUT_BASE = 3.0;
+const THRUSTER_VOLUME_MAX = AUDIO_VOLUME_MAX; // 150%
 
 // Teste sonoro (botões "Testar" nos ajustes)
 const THRUSTER_TEST_POWER = 0.8;
@@ -64,7 +66,9 @@ export class SoundEngine {
   private thrusterMidGain: GainNode | null = null;
   private thrusterBus: GainNode | null = null;
   private thrusterLimiter: DynamicsCompressorNode | null = null;
-  private activeThrusterTests = 0;
+  private thrusterPostGain: GainNode | null = null;
+  private activeTestKind: 'ship' | 'jetpack' | null = null;
+  private activeTestStop: (() => void) | null = null;
   private thrusterNoiseBuffer: AudioBuffer | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private lastLaserTime = 0;
@@ -119,8 +123,13 @@ export class SoundEngine {
       this.thrusterLimiter.release.value = 0.2;
       this.thrusterBus = this.ctx.createGain();
       this.thrusterBus.gain.value = 1;
+      this.thrusterPostGain = this.ctx.createGain();
+      this.thrusterPostGain.gain.value =
+        (this.lastIsJetpack ? this.jetpackVolume : this.thrusterVolume) *
+        THRUSTER_OUTPUT_BASE;
       this.thrusterBus.connect(this.thrusterLimiter);
-      this.thrusterLimiter.connect(this.masterGain);
+      this.thrusterLimiter.connect(this.thrusterPostGain);
+      this.thrusterPostGain.connect(this.masterGain);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -154,29 +163,51 @@ export class SoundEngine {
     }
   }
 
+  private applyThrusterPostGain(isJetpack: boolean): void {
+    if (!this.ctx || !this.thrusterPostGain) return;
+    const volScale = isJetpack ? this.jetpackVolume : this.thrusterVolume;
+    this.thrusterPostGain.gain.setTargetAtTime(
+      Math.max(0, volScale * THRUSTER_OUTPUT_BASE),
+      this.ctx.currentTime,
+      0.03,
+    );
+  }
+
   public setThrusterVolume(value: number): void {
     const clamped = Number.isFinite(value) ? Math.max(0, Math.min(THRUSTER_VOLUME_MAX, value)) : 1.0;
     this.thrusterVolume = clamped;
-    if (this.ctx && this.thrusterGain && !this.lastIsJetpack) {
-      const targetVol = this.computeThrusterTargetGain(
-        this.lastThrustPower,
-        this.lastIsBoosting,
-        false,
-      );
-      this.thrusterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.04);
+    if (!this.ctx) return;
+    if (this.activeTestKind === 'ship') {
+      this.applyThrusterPostGain(false);
+    } else if (this.activeTestKind === null && !this.lastIsJetpack) {
+      this.applyThrusterPostGain(false);
+      if (this.thrusterGain) {
+        const targetVol = this.computeThrusterTargetGain(
+          this.lastThrustPower,
+          this.lastIsBoosting,
+          false,
+        );
+        this.thrusterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.04);
+      }
     }
   }
 
   public setJetpackVolume(value: number): void {
     const clamped = Number.isFinite(value) ? Math.max(0, Math.min(THRUSTER_VOLUME_MAX, value)) : 1.0;
     this.jetpackVolume = clamped;
-    if (this.ctx && this.thrusterGain && this.lastIsJetpack) {
-      const targetVol = this.computeThrusterTargetGain(
-        this.lastThrustPower,
-        false,
-        true,
-      );
-      this.thrusterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.04);
+    if (!this.ctx) return;
+    if (this.activeTestKind === 'jetpack') {
+      this.applyThrusterPostGain(true);
+    } else if (this.activeTestKind === null && this.lastIsJetpack) {
+      this.applyThrusterPostGain(true);
+      if (this.thrusterGain) {
+        const targetVol = this.computeThrusterTargetGain(
+          this.lastThrustPower,
+          false,
+          true,
+        );
+        this.thrusterGain.gain.setTargetAtTime(targetVol, this.ctx.currentTime, 0.04);
+      }
     }
   }
 
@@ -190,8 +221,8 @@ export class SoundEngine {
     if (this.muted || this.paused || p <= 0.02 || volScale <= 0) {
       return 0;
     }
-    // O multiplicador do slider entra por último, depois do limite de ganho.
-    return this.computeThrusterRawGain(p, isBoosting, isJetpack) * volScale;
+    // Ganho bruto antes do limitador; o slider (0–300%) é aplicado em thrusterPostGain.
+    return this.computeThrusterRawGain(p, isBoosting, isJetpack);
   }
 
   private computeThrusterRawGain(
@@ -214,24 +245,33 @@ export class SoundEngine {
 
   /**
    * Toca o som do propulsor por ~3 s para ajustar o volume nos ajustes. Funciona
-   * mesmo com o jogo pausado (o contexto de áudio é retomado só durante o teste).
+   * mesmo com o jogo pausado (o contexto de áudio é retomado só durante o teste)
+   * e responde ao vivo se o slider for arrastado durante a prévia.
    */
   public playThrusterTest(isJetpack: boolean): void {
     if (this.disposed || this.muted) return;
     this.unlock();
     const ctx = this.ctx;
     const bus = this.thrusterBus;
-    if (!ctx || !bus) return;
+    const postGain = this.thrusterPostGain;
+    if (!ctx || !bus || !postGain) return;
 
-    this.activeThrusterTests += 1;
+    // Reinicia qualquer prévia anterior para que o slider controle sempre o teste ativo.
+    if (this.activeTestStop) {
+      this.activeTestStop();
+    }
+
+    this.activeTestKind = isJetpack ? 'jetpack' : 'ship';
     if (ctx.state === 'suspended') {
       void ctx.resume();
     }
 
     const now = ctx.currentTime;
     const p = THRUSTER_TEST_POWER;
+    const rawLevel = this.computeThrusterRawGain(p, false, isJetpack);
     const volScale = isJetpack ? this.jetpackVolume : this.thrusterVolume;
-    const level = this.computeThrusterRawGain(p, false, isJetpack) * volScale;
+    postGain.gain.cancelScheduledValues(now);
+    postGain.gain.setValueAtTime(Math.max(0, volScale * THRUSTER_OUTPUT_BASE), now);
     const end = now + THRUSTER_TEST_DURATION_SEC;
 
     const noiseSrc = ctx.createBufferSource();
@@ -260,8 +300,8 @@ export class SoundEngine {
 
     const env = ctx.createGain();
     env.gain.setValueAtTime(0.0001, now);
-    env.gain.linearRampToValueAtTime(Math.max(0.0001, level), now + 0.35);
-    env.gain.setValueAtTime(Math.max(0.0001, level), end - 0.45);
+    env.gain.linearRampToValueAtTime(Math.max(0.0001, rawLevel), now + 0.35);
+    env.gain.setValueAtTime(Math.max(0.0001, rawLevel), end - 0.45);
     env.gain.linearRampToValueAtTime(0.0001, end);
 
     noiseSrc.connect(lowpass);
@@ -279,9 +319,20 @@ export class SoundEngine {
     osc.stop(end + 0.05);
 
     let finished = false;
-    const finish = (): void => {
+    const finish = (suspendIfPaused: boolean): void => {
       if (finished) return;
       finished = true;
+      noiseSrc.onended = null;
+      try {
+        noiseSrc.stop();
+      } catch {
+        // Ignore if already stopped
+      }
+      try {
+        osc.stop();
+      } catch {
+        // Ignore if already stopped
+      }
       noiseSrc.disconnect();
       lowpass.disconnect();
       midFilter.disconnect();
@@ -289,17 +340,20 @@ export class SoundEngine {
       osc.disconnect();
       subGain.disconnect();
       env.disconnect();
-      this.activeThrusterTests = Math.max(0, this.activeThrusterTests - 1);
-      if (
-        this.activeThrusterTests === 0 &&
-        this.paused &&
-        this.ctx &&
-        !this.disposed
-      ) {
-        void this.ctx.suspend();
+      if (this.activeTestStop === stopSelf) {
+        this.activeTestStop = null;
+        this.activeTestKind = null;
+        if (!this.disposed && this.thrusterPostGain) {
+          this.applyThrusterPostGain(this.lastIsJetpack);
+        }
+        if (suspendIfPaused && this.paused && this.ctx && !this.disposed) {
+          void this.ctx.suspend();
+        }
       }
     };
-    noiseSrc.onended = finish;
+    const stopSelf = (): void => finish(false);
+    this.activeTestStop = stopSelf;
+    noiseSrc.onended = () => finish(true);
   }
 
   private async loadBuffers(): Promise<void> {
@@ -1006,6 +1060,9 @@ export class SoundEngine {
         ? 105 + p * 65
         : 50 + p * 46 + (isBoosting ? 34 : 0);
 
+      if (this.activeTestKind === null) {
+        this.applyThrusterPostGain(isJetpack);
+      }
       this.thrusterGain.gain.setTargetAtTime(targetVol, now, active ? 0.07 : 0.12);
       this.thrusterFilter.frequency.setTargetAtTime(targetCut, now, 0.08);
       this.thrusterFilter.Q.setTargetAtTime(
@@ -1088,6 +1145,9 @@ export class SoundEngine {
 
   public dispose(): void {
     this.disposed = true;
+    this.activeTestStop?.();
+    this.activeTestStop = null;
+    this.activeTestKind = null;
     this.noiseBuffer = null;
     this.thrusterNoiseBuffer = null;
     this.stopThrusterNodes();
@@ -1111,6 +1171,10 @@ export class SoundEngine {
     if (this.thrusterLimiter) {
       this.thrusterLimiter.disconnect();
       this.thrusterLimiter = null;
+    }
+    if (this.thrusterPostGain) {
+      this.thrusterPostGain.disconnect();
+      this.thrusterPostGain = null;
     }
     if (this.compressor) {
       this.compressor.disconnect();

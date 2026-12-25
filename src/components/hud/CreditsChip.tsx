@@ -121,8 +121,8 @@ export const CreditsChip = React.memo(
             </button>
           </div>
 
-          {/* FPS badge (debug only) OR invisible 7-tap touch target in the same corner */}
-          {debugEnabled && showFps ? (
+          {/* FPS badge (controlled by showFps, stays visible outside debug) OR invisible 7-tap touch target */}
+          {showFps ? (
             <button
               type="button"
               onClick={handleSecretDebugTap}
@@ -130,9 +130,11 @@ export const CreditsChip = React.memo(
               title="FPS médio (~1s) · Toque 7x para alternar debug"
             >
               <span ref={fpsTextRef}>{initialFps} FPS</span>
-              <span className="text-[9px] font-bold tracking-wider text-[var(--hud-amber-bright)]">
-                DEBUG
-              </span>
+              {debugEnabled && (
+                <span className="text-[9px] font-bold tracking-wider text-[var(--hud-amber-bright)]">
+                  DEBUG
+                </span>
+              )}
             </button>
           ) : (
             onToggleDebugMode && (

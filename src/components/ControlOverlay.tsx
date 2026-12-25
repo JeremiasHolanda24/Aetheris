@@ -1,6 +1,7 @@
 import React, { useImperativeHandle, useRef } from 'react';
-import { TelemetrySnapshot } from '../types/simulation';
+import { ScannerMode, TelemetrySnapshot } from '../types/simulation';
 import { ActionButtons } from './hud/ActionButtons';
+import { CompassBar, CompassBarHandle } from './hud/CompassBar';
 import { CreditsChip, CreditsChipHandle } from './hud/CreditsChip';
 import { SonarButton, SonarButtonHandle } from './hud/SonarButton';
 import { TopStatus, TopStatusHandle } from './hud/TopStatus';
@@ -16,6 +17,7 @@ interface TelemetryHeaderProps {
   isFullscreen: boolean;
   isTouchDevice: boolean;
   targetLocked: boolean;
+  scannerMode?: ScannerMode;
   isMuted: boolean;
   dimmed: boolean;
   hideFuelHullBars?: boolean;
@@ -23,6 +25,7 @@ interface TelemetryHeaderProps {
   onToggleBackpack: () => void;
   onToggleFullscreen: () => void;
   onToggleTargetLock: () => void;
+  onToggleScannerMode?: () => void;
   onToggleMute: () => void;
   onToggleCharacterCamera: () => void;
   onToggleJetpack: () => void;
@@ -51,6 +54,17 @@ export interface TelemetryHeaderHandle {
     fps: number,
     playerMode: TelemetrySnapshot['playerMode'],
   ) => void;
+  updateCompass: (
+    headingDeg: number,
+    stationAngle: number,
+    stationActive: boolean,
+    shipAngle: number,
+    shipActive: boolean,
+    beaconAngle: number,
+    beaconActive: boolean,
+    missionAngle: number,
+    missionActive: boolean,
+  ) => void;
 }
 
 export const TelemetryHeader = React.memo(
@@ -65,11 +79,13 @@ export const TelemetryHeader = React.memo(
         backpackOpen,
         isTouchDevice,
         targetLocked,
+        scannerMode = 'scan',
         dimmed,
         hideFuelHullBars = false,
         onToggleDock,
         onToggleBackpack,
         onToggleTargetLock,
+        onToggleScannerMode,
         onToggleCharacterCamera,
         onToggleJetpack,
         onToggleDampeners,
@@ -79,6 +95,7 @@ export const TelemetryHeader = React.memo(
       ref,
     ) => {
       const topStatusRef = useRef<TopStatusHandle | null>(null);
+      const compassRef = useRef<CompassBarHandle | null>(null);
       const creditsChipRef = useRef<CreditsChipHandle | null>(null);
       const sonarRef = useRef<SonarButtonHandle | null>(null);
 
@@ -118,6 +135,29 @@ export const TelemetryHeader = React.memo(
           );
           creditsChipRef.current?.updateFps(fps);
         },
+        updateCompass: (
+          headingDeg,
+          stationAngle,
+          stationActive,
+          shipAngle,
+          shipActive,
+          beaconAngle,
+          beaconActive,
+          missionAngle,
+          missionActive,
+        ) => {
+          compassRef.current?.updateCompass(
+            headingDeg,
+            stationAngle,
+            stationActive,
+            shipAngle,
+            shipActive,
+            beaconAngle,
+            beaconActive,
+            missionAngle,
+            missionActive,
+          );
+        },
       }));
 
       return (
@@ -138,6 +178,8 @@ export const TelemetryHeader = React.memo(
               telemetry={telemetry}
               hideFuelHullBars={hideFuelHullBars}
             />
+
+            <CompassBar ref={compassRef} />
 
             <CreditsChip
               ref={creditsChipRef}
@@ -175,10 +217,12 @@ export const TelemetryHeader = React.memo(
               <ActionButtons
                 playerMode={telemetry.playerMode}
                 characterCamera={telemetry.characterCamera}
+                scannerMode={scannerMode}
                 jetpackEnabled={telemetry.jetpackEnabled}
                 dampenersEnabled={telemetry.dampenersEnabled}
                 targetLocked={targetLocked}
                 onToggleCharacterCamera={onToggleCharacterCamera}
+                onToggleScannerMode={onToggleScannerMode}
                 onToggleJetpack={onToggleJetpack}
                 onToggleDampeners={onToggleDampeners}
                 onToggleLanding={onToggleLanding}

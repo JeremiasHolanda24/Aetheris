@@ -114,6 +114,7 @@ export interface PlayerStateSnapshot {
   missionRefreshSeed: number;
   activeMissions: StationMission[];
   completedOfferIds: string[];
+  scannedSpecies: string[];
   upgrades: PlayerUpgrades;
 }
 
@@ -141,6 +142,7 @@ interface StoredPlayerPayload {
   missionRefreshSeed?: number;
   activeMissions?: StationMission[];
   completedOfferIds?: string[];
+  scannedSpecies?: string[];
   upgrades: PlayerUpgrades;
 }
 
@@ -226,6 +228,7 @@ export class PlayerState {
   public missionRefreshSeed = getCurrentMarketHour();
   public activeMissions: StationMission[] = [];
   public completedOfferIds: string[] = [];
+  public scannedSpecies: string[] = [];
   public upgrades: PlayerUpgrades = createDefaultUpgrades();
   public dirty = false;
 
@@ -267,6 +270,22 @@ export class PlayerState {
     this.stationDiscovered = true;
     this.dirty = true;
     return true;
+  }
+
+  public hasScannedSpecies(speciesId: string): boolean {
+    return this.scannedSpecies.includes(speciesId);
+  }
+
+  public recordScannedSpecies(speciesId: string): boolean {
+    if (!speciesId || this.scannedSpecies.includes(speciesId)) return false;
+    if (this.scannedSpecies.length >= 32) return false;
+    this.scannedSpecies.push(speciesId);
+    this.dirty = true;
+    return true;
+  }
+
+  public getScannedSpeciesCount(): number {
+    return this.scannedSpecies.length;
   }
 
   public addReputation(points: number): {
@@ -694,6 +713,7 @@ export class PlayerState {
     this.missionRefreshSeed = getCurrentMarketHour();
     this.activeMissions = [];
     this.completedOfferIds = [];
+    this.scannedSpecies = [];
     this.dirty = true;
     this.save();
   }
@@ -768,6 +788,7 @@ export class PlayerState {
       missionRefreshSeed: this.missionRefreshSeed,
       activeMissions: this.activeMissions.map((m) => ({ ...m })),
       completedOfferIds: [...this.completedOfferIds],
+      scannedSpecies: [...this.scannedSpecies],
       upgrades: { ...this.upgrades },
     };
   }
@@ -792,6 +813,7 @@ export class PlayerState {
         missionRefreshSeed: Math.floor(this.missionRefreshSeed),
         activeMissions: this.activeMissions.map((m) => ({ ...m })),
         completedOfferIds: [...this.completedOfferIds],
+        scannedSpecies: [...this.scannedSpecies],
         upgrades: { ...this.upgrades },
       };
       window.localStorage.setItem(PLAYER_STORAGE_KEY, JSON.stringify(payload));
@@ -894,6 +916,21 @@ export class PlayerState {
           this.missionRefreshSeed = curHour;
         }
         this.dirty = false;
+      }
+
+      if (Array.isArray(parsed.scannedSpecies)) {
+        const seen = new Set<string>();
+        const cleaned: string[] = [];
+        for (let i = 0; i < parsed.scannedSpecies.length && cleaned.length < 32; i++) {
+          const item = parsed.scannedSpecies[i];
+          if (typeof item === 'string' && item.length > 0 && item.length <= 32 && !seen.has(item)) {
+            seen.add(item);
+            cleaned.push(item);
+          }
+        }
+        this.scannedSpecies = cleaned;
+      } else {
+        this.scannedSpecies = [];
       }
     } catch {
       // Ignore corrupted localStorage payloads

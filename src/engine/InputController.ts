@@ -48,6 +48,7 @@ export class InputController {
   private readonly onToggleJetpack?: () => void;
   private readonly onToggleDampeners?: () => void;
   private readonly onToggleCharacterCamera?: () => void;
+  private readonly onToggleScannerMode?: () => void;
   private readonly onTriggerSonar?: () => void;
 
   private playerMode: PlayerMode = 'ship';
@@ -116,6 +117,7 @@ export class InputController {
       onToggleJetpack?: () => void;
       onToggleDampeners?: () => void;
       onToggleCharacterCamera?: () => void;
+      onToggleScannerMode?: () => void;
       onTriggerSonar?: () => void;
     },
   ) {
@@ -127,6 +129,7 @@ export class InputController {
     this.onToggleJetpack = options.onToggleJetpack;
     this.onToggleDampeners = options.onToggleDampeners;
     this.onToggleCharacterCamera = options.onToggleCharacterCamera;
+    this.onToggleScannerMode = options.onToggleScannerMode;
     this.onTriggerSonar = options.onTriggerSonar;
 
     this.boundOnBlur = () => this.releaseAllInputs();
@@ -359,6 +362,8 @@ export class InputController {
           this.onToggleDampeners?.();
         } else if (e.code === 'KeyV') {
           this.onToggleCharacterCamera?.();
+        } else if (e.code === 'KeyF' && tag !== 'INPUT') {
+          this.onToggleScannerMode?.();
         } else if (e.code === 'Space') {
           this.pendingJumpEdge = true;
         }

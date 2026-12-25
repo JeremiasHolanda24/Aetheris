@@ -31,6 +31,103 @@ export interface FloraHarvestQuery {
   distance: number;
 }
 
+export interface FloraSpeciesMeta {
+  label: string;
+  category: 'Flora' | 'Mineral';
+  scanDuration: number;
+  scanReward: number;
+  harvestDuration: number;
+  harvestResource: 'fiber' | 'scrap';
+  harvestResourceLabel: string;
+  harvestYield: number;
+}
+
+export const FLORA_SPECIES_META: Record<SpeciesId, FloraSpeciesMeta> = {
+  conifer: {
+    label: 'Pinheiro',
+    category: 'Flora',
+    scanDuration: 1.15,
+    scanReward: 45,
+    harvestDuration: 1.5,
+    harvestResource: 'fiber',
+    harvestResourceLabel: 'Fibra',
+    harvestYield: 2,
+  },
+  broadleaf: {
+    label: 'Árvore Frondosa',
+    category: 'Flora',
+    scanDuration: 1.15,
+    scanReward: 45,
+    harvestDuration: 1.5,
+    harvestResource: 'fiber',
+    harvestResourceLabel: 'Fibra',
+    harvestYield: 2,
+  },
+  palm: {
+    label: 'Palmeira',
+    category: 'Flora',
+    scanDuration: 1.15,
+    scanReward: 50,
+    harvestDuration: 1.4,
+    harvestResource: 'fiber',
+    harvestResourceLabel: 'Fibra',
+    harvestYield: 2,
+  },
+  cactus: {
+    label: 'Cacto',
+    category: 'Flora',
+    scanDuration: 1.0,
+    scanReward: 40,
+    harvestDuration: 1.2,
+    harvestResource: 'fiber',
+    harvestResourceLabel: 'Fibra',
+    harvestYield: 1,
+  },
+  shrub: {
+    label: 'Arbusto',
+    category: 'Flora',
+    scanDuration: 0.9,
+    scanReward: 25,
+    harvestDuration: 0.9,
+    harvestResource: 'fiber',
+    harvestResourceLabel: 'Fibra',
+    harvestYield: 1,
+  },
+  rock: {
+    label: 'Rocha Mineral',
+    category: 'Mineral',
+    scanDuration: 1.0,
+    scanReward: 35,
+    harvestDuration: 1.35,
+    harvestResource: 'scrap',
+    harvestResourceLabel: 'Sucata',
+    harvestYield: 2,
+  },
+  mushroom: {
+    label: 'Cogumelo',
+    category: 'Flora',
+    scanDuration: 0.95,
+    scanReward: 35,
+    harvestDuration: 0.95,
+    harvestResource: 'fiber',
+    harvestResourceLabel: 'Fibra',
+    harvestYield: 1,
+  },
+};
+
+export interface FloraScanQuery {
+  found: boolean;
+  groupId: number;
+  memberIdx: number;
+  species: SpeciesId;
+  label: string;
+  category: 'Flora' | 'Mineral';
+  distance: number;
+  hitX: number;
+  hitY: number;
+  hitZ: number;
+}
+
 export interface SpeciesSpec {
   id: SpeciesId;
   category: FloraCategory;
@@ -90,6 +187,7 @@ export interface GroupSpec {
   slopeLimitCos: number;
   lod0Dist: number;
   lod1Dist: number;
+  lod2Dist?: number;
 }
 
 export const SPECIES_GROUP_SPEC: Record<SpeciesId, GroupSpec> = {
@@ -101,6 +199,7 @@ export const SPECIES_GROUP_SPEC: Record<SpeciesId, GroupSpec> = {
     slopeLimitCos: COS_24_DEG,
     lod0Dist: 110,
     lod1Dist: 230,
+    lod2Dist: 390,
   },
   broadleaf: {
     minCount: 40,
@@ -110,6 +209,7 @@ export const SPECIES_GROUP_SPEC: Record<SpeciesId, GroupSpec> = {
     slopeLimitCos: COS_24_DEG,
     lod0Dist: 110,
     lod1Dist: 230,
+    lod2Dist: 390,
   },
   palm: {
     minCount: 12,
@@ -119,6 +219,7 @@ export const SPECIES_GROUP_SPEC: Record<SpeciesId, GroupSpec> = {
     slopeLimitCos: COS_24_DEG,
     lod0Dist: 110,
     lod1Dist: 230,
+    lod2Dist: 370,
   },
   cactus: {
     minCount: 15,
@@ -187,7 +288,7 @@ export interface FloraGroupRecord {
   radius: number;
   seed: number;
   maxAllowedNorm: number;
-  lodState: -1 | 0 | 1 | 2;
+  lodState: -1 | 0 | 1 | 2 | 3;
   priorityScore: number;
 }
 
@@ -201,7 +302,7 @@ export interface GeneratedGroup {
 
 export interface VisibleGroupEntry {
   group: FloraGroupRecord;
-  lod: 0 | 1;
+  lod: 0 | 1 | 2;
   sortDist: number;
 }
 

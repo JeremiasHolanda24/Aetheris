@@ -150,7 +150,13 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
 
     return (
       <div
-        className="fixed inset-0 z-40 flex items-center justify-center bg-[#05050d]/88 sm:p-5"
+        className="fixed inset-0 z-40 flex items-center justify-center hud-modal-backdrop sm:p-5"
+        style={{
+          paddingLeft: 'env(safe-area-inset-left)',
+          paddingRight: 'env(safe-area-inset-right)',
+          paddingTop: 'env(safe-area-inset-top)',
+          paddingBottom: 'env(safe-area-inset-bottom)',
+        }}
         role="dialog"
         aria-modal="true"
         aria-label="Terminal da Estação Aetheris-9"
@@ -158,18 +164,18 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
           if (e.target === e.currentTarget) onClose();
         }}
       >
-        <div className="w-full h-full sm:h-auto sm:max-h-[90dvh] sm:max-w-2xl overflow-y-auto bg-[#090c16] border-0 sm:border sm:border-white/15 rounded-none sm:rounded-xl p-4 sm:p-5 shadow-2xl text-slate-100 flex flex-col">
+        <div className="w-full h-full sm:h-auto sm:max-h-[90dvh] sm:max-w-2xl overflow-y-auto hud-panel bg-[#0b1020]/94 border-0 sm:border sm:border-[var(--hud-border)] rounded-none sm:rounded-[6px] p-4 sm:p-5 text-[var(--hud-text)] flex flex-col">
           {/* Header */}
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-white/10 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[var(--hud-border-subtle)] shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-lg bg-violet-500/20 border border-violet-400/40 flex items-center justify-center text-violet-300 shrink-0">
-                <Store className="w-4 h-4" />
+              <div className="w-10 h-10 rounded-[6px] bg-violet-500/15 border border-violet-400/40 flex items-center justify-center text-violet-300 shrink-0">
+                <Store className="w-4 h-4" aria-hidden="true" />
               </div>
               <div className="min-w-0">
-                <h2 className="font-display text-sm sm:text-base font-semibold text-slate-100 leading-tight truncate">
-                  Saguão Comercial — Estação Aetheris-9
+                <h2 className="hud-label text-sm sm:text-base font-bold text-slate-100 leading-tight truncate">
+                  Saguão Comercial — Aetheris-9
                 </h2>
-                <p className="text-[11px] text-teal-300/90 truncate">
+                <p className="text-[11px] text-[var(--hud-cyan-bright)] truncate">
                   Rede de Quiosques · Cotação e contratos da hora
                 </p>
               </div>
@@ -178,37 +184,40 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
               {/* Reputation badge + progress */}
               <div
-                className="px-2.5 py-1 rounded-lg bg-slate-900 border border-teal-400/30 flex flex-col gap-0.5 min-w-[120px]"
+                className="hud-panel-subtle px-2.5 py-1.5 flex flex-col gap-1 min-w-[128px] border-[var(--hud-border)]"
                 title={`Reputação Nv. ${repLevel}: +${sellBonusPct}% na venda e -${discountPct}% na Oficina e Serviços`}
               >
-                <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular">
-                  <span className="flex items-center gap-1 text-teal-300 font-semibold">
-                    <Award className="w-3 h-3 shrink-0" />
+                <div className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular leading-none">
+                  <span className="flex items-center gap-1 text-[var(--hud-cyan-bright)] font-semibold">
+                    <Award className="w-3 h-3 shrink-0" aria-hidden="true" />
                     <span>
                       {player.reputationTitle} (Nv.{repLevel})
                     </span>
                   </span>
-                  <span className="text-slate-400 text-[10px]">
+                  <span className="text-[var(--hud-muted)] text-[10px]">
                     {nextThreshold === null
                       ? 'Máx'
                       : `${player.reputationPoints}/${nextThreshold}`}
                   </span>
                 </div>
-                <div className="w-full h-1 rounded-sm bg-slate-800 overflow-hidden">
+                <div className="w-full h-1 rounded-[2px] bg-slate-400/20 overflow-hidden">
                   <div
-                    className="h-full bg-teal-400 transition-[width] duration-150"
-                    style={{ width: `${repProgressPct}%` }}
+                    className="h-full transition-[width] duration-150"
+                    style={{
+                      width: `${repProgressPct}%`,
+                      backgroundColor: 'var(--hud-cyan)',
+                    }}
                   />
                 </div>
               </div>
 
               {/* Credits */}
-              <div className="px-2.5 py-1.5 rounded-lg bg-slate-900 border border-amber-400/35 flex items-center gap-1.5 text-xs font-mono-tabular">
-                <Coins className="w-3.5 h-3.5 text-amber-400" />
-                <span className="font-semibold text-amber-300">
+              <div className="min-h-[44px] px-2.5 rounded-[6px] bg-[#0b1020] border border-[var(--hud-border-amber)] flex items-center gap-1.5 text-xs font-mono-tabular">
+                <Coins className="w-3.5 h-3.5 text-[var(--hud-amber)]" aria-hidden="true" />
+                <span className="font-semibold text-[var(--hud-amber-bright)]">
                   {player.credits}
                 </span>
-                <span className="text-slate-400 text-[11px] hidden sm:inline">
+                <span className="text-[var(--hud-muted)] text-[11px] hidden sm:inline">
                   {CURRENCY_NAME}
                 </span>
               </div>
@@ -216,18 +225,18 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
               <button
                 type="button"
                 onClick={onClose}
-                className="px-2.5 h-8 rounded-lg bg-slate-900 hover:bg-slate-800 border border-white/15 text-slate-200 hover:text-white flex items-center justify-center gap-1 text-xs font-medium transition-colors cursor-pointer"
+                className="hud-btn px-3 flex items-center justify-center gap-1.5 text-xs font-medium text-slate-200 cursor-pointer"
                 aria-label="Sair da loja"
                 title="Sair (ESC)"
               >
-                <X className="w-3.5 h-3.5" />
+                <X className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>Sair</span>
               </button>
             </div>
           </div>
 
           {/* 4 Tabs */}
-          <div className="mt-3 grid grid-cols-4 gap-1 bg-slate-900/90 p-1 rounded-lg border border-white/10 shrink-0">
+          <div className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-1.5 shrink-0">
             {(
               [
                 { id: 'sell', label: 'Vender' },
@@ -246,10 +255,10 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-2 py-1.5 text-xs font-semibold rounded-md transition-colors cursor-pointer truncate ${
+                className={`hud-btn px-2 text-xs hud-label cursor-pointer truncate ${
                   activeTab === tab.id
-                    ? 'bg-violet-500 text-white'
-                    : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+                    ? 'hud-btn-active-cyan'
+                    : 'text-slate-300'
                 }`}
               >
                 {tab.label}
@@ -263,11 +272,11 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
               <div className="flex flex-col gap-3">
                 {/* Capacity bar + rep bonus banner */}
                 <div>
-                  <div className="flex items-center justify-between text-[11px] font-mono-tabular text-slate-400 mb-1">
+                  <div className="flex items-center justify-between text-[11px] font-mono-tabular text-[var(--hud-muted)] mb-1">
                     <span>
                       Mercador Zylos · Carga da nave / mochila
                       {sellBonusPct > 0 && (
-                        <strong className="ml-1.5 text-teal-300 font-medium">
+                        <strong className="ml-1.5 text-[var(--hud-green)] font-medium">
                           (+{sellBonusPct}% rep)
                         </strong>
                       )}
@@ -275,21 +284,23 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                     <span
                       className={
                         player.inventoryCount >= player.inventoryCapacity
-                          ? 'text-amber-300 font-semibold'
+                          ? 'text-[var(--hud-amber-bright)] font-semibold'
                           : 'text-slate-300'
                       }
                     >
                       {player.inventoryCount}/{player.inventoryCapacity}
                     </span>
                   </div>
-                  <div className="w-full h-1.5 rounded-sm bg-slate-800 overflow-hidden">
+                  <div className="w-full h-1.5 rounded-[2px] bg-slate-400/20 overflow-hidden">
                     <div
-                      className={`h-full transition-[width] duration-150 ${
-                        player.inventoryCount >= player.inventoryCapacity
-                          ? 'bg-amber-400'
-                          : 'bg-cyan-400'
-                      }`}
-                      style={{ width: `${capacityPct}%` }}
+                      className="h-full transition-[width] duration-150"
+                      style={{
+                        width: `${capacityPct}%`,
+                        backgroundColor:
+                          player.inventoryCount >= player.inventoryCapacity
+                            ? 'var(--hud-amber)'
+                            : 'var(--hud-cyan)',
+                      }}
                     />
                   </div>
                 </div>
@@ -309,11 +320,11 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                     return (
                       <div
                         key={id}
-                        className="bg-slate-900/75 border border-white/10 rounded-lg px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
+                        className="hud-panel-subtle px-3 py-2.5 flex flex-wrap items-center justify-between gap-2"
                       >
                         <div className="flex items-center gap-2.5 min-w-0">
                           <span
-                            className="w-3 h-3 rounded-sm shrink-0 border border-white/20"
+                            className="w-3 h-3 rounded-[2px] shrink-0 border border-white/25"
                             style={{ backgroundColor: def.color }}
                           />
                           <div className="min-w-0">
@@ -321,15 +332,15 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                               <span className="text-xs sm:text-sm font-medium text-slate-100">
                                 {def.name}
                               </span>
-                              <span className="text-[11px] font-mono-tabular text-amber-300 font-semibold">
+                              <span className="text-[11px] font-mono-tabular text-[var(--hud-amber-bright)] font-semibold">
                                 {price} cr/un
                               </span>
                               {pctDelta !== 0 && (
                                 <span
-                                  className={`text-[10px] font-mono-tabular font-semibold px-1.5 py-0.5 rounded ${
+                                  className={`text-[10px] font-mono-tabular font-semibold px-1.5 py-0.5 rounded-[4px] border ${
                                     pctDelta > 0
-                                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/30'
-                                      : 'bg-rose-500/15 text-rose-300 border border-rose-400/30'
+                                      ? 'bg-[#071610] text-[var(--hud-green)] border-[var(--hud-border-green)]'
+                                      : 'bg-[#1a090d] text-[var(--hud-red-bright)] border-[var(--hud-border-red)]'
                                   }`}
                                 >
                                   {pctDelta > 0
@@ -338,21 +349,21 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                                 </span>
                               )}
                             </div>
-                            <p className="text-[11px] text-slate-400 truncate max-w-[300px]">
+                            <p className="text-[11px] text-[var(--hud-muted)] truncate max-w-[300px]">
                               {def.description}
                             </p>
                           </div>
                         </div>
 
                         <div className="flex items-center gap-1.5 shrink-0">
-                          <span className="px-2 py-0.5 rounded bg-slate-950 border border-white/10 text-xs font-mono-tabular text-slate-100 min-w-[34px] text-center">
+                          <span className="min-h-[36px] px-2.5 rounded-[6px] bg-[#070a14] border border-[var(--hud-border-subtle)] text-xs font-mono-tabular text-slate-100 min-w-[38px] flex items-center justify-center">
                             {count}
                           </span>
                           <button
                             type="button"
                             disabled={count <= 0}
                             onClick={() => onSellResource(id, 1)}
-                            className="px-2.5 py-1.5 text-[11px] font-medium rounded-md border bg-slate-800 hover:bg-slate-700 text-slate-200 border-white/10 disabled:opacity-35 disabled:cursor-not-allowed transition-colors cursor-pointer"
+                            className="hud-btn px-3 text-xs font-medium disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                           >
                             Vender 1
                           </button>
@@ -360,9 +371,9 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                             type="button"
                             disabled={count <= 0}
                             onClick={() => onSellResource(id)}
-                            className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md border bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-400/35 disabled:opacity-35 disabled:cursor-not-allowed transition-colors font-mono-tabular cursor-pointer"
+                            className="hud-btn px-3 text-xs font-semibold border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] disabled:opacity-35 disabled:cursor-not-allowed font-mono-tabular cursor-pointer"
                           >
-                            Vender tudo (+{stackValue})
+                            +{stackValue}
                           </button>
                         </div>
                       </div>
@@ -371,10 +382,10 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                 </div>
 
                 {/* Sell all footer */}
-                <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-3">
-                  <span className="text-xs text-slate-400 font-mono-tabular">
+                <div className="pt-3 border-t border-[var(--hud-border-subtle)] flex flex-wrap items-center justify-between gap-3">
+                  <span className="text-xs text-[var(--hud-muted)] font-mono-tabular">
                     Valor total na estação:{' '}
-                    <strong className="text-amber-300 font-semibold">
+                    <strong className="text-[var(--hud-amber-bright)] font-semibold">
                       {totalSellValue} {CURRENCY_NAME}
                     </strong>
                   </span>
@@ -382,9 +393,9 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                     type="button"
                     disabled={player.inventoryCount <= 0}
                     onClick={onSellAll}
-                    className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5 cursor-pointer"
+                    className="hud-btn hud-btn-active-amber px-4 text-xs hud-label disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
                   >
-                    <Coins className="w-3.5 h-3.5" />
+                    <Coins className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                     <span>Vender tudo (+{totalSellValue})</span>
                   </button>
                 </div>
@@ -394,7 +405,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
             {activeTab === 'upgrades' && (
               <div className="flex flex-col gap-2.5">
                 {discountPct > 0 && (
-                  <div className="px-3 py-1.5 rounded-lg bg-teal-500/10 border border-teal-400/25 text-[11px] text-teal-200 font-mono-tabular">
+                  <div className="hud-panel-subtle px-3 py-2 border-[var(--hud-border-green)] text-[11px] text-[var(--hud-green)] font-mono-tabular">
                     Oficina da Engenheira Vex · Desconto de reputação ativo: -{discountPct}%
                   </div>
                 )}
@@ -412,30 +423,32 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                   return (
                     <div
                       key={id}
-                      className="bg-slate-900/75 border border-white/10 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3"
+                      className="hud-panel-subtle p-3 flex flex-wrap items-center justify-between gap-3"
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2">
-                          <Sparkles className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                          <Sparkles className="w-3.5 h-3.5 text-[var(--hud-cyan)] shrink-0" aria-hidden="true" />
                           <span className="text-xs sm:text-sm font-semibold text-slate-100">
                             {def.name}
                           </span>
-                          <span className="text-[11px] font-mono-tabular text-violet-300">
+                          <span className="text-[11px] font-mono-tabular text-[var(--hud-cyan-bright)]">
                             Nv. {level}/{def.maxLevel}
                           </span>
                         </div>
-                        <p className="mt-0.5 text-[11px] text-slate-400">
+                        <p className="mt-0.5 text-[11px] text-[var(--hud-muted)]">
                           {def.description}
                         </p>
                         <div className="mt-2 flex items-center gap-1">
                           {Array.from({ length: def.maxLevel }).map((_, i) => (
                             <span
                               key={i}
-                              className={`h-1.5 w-6 rounded-sm ${
-                                i < level
-                                  ? 'bg-violet-400'
-                                  : 'bg-slate-800 border border-white/10'
-                              }`}
+                              className="h-1.5 w-6 rounded-[2px]"
+                              style={{
+                                backgroundColor:
+                                  i < level
+                                    ? 'var(--hud-cyan)'
+                                    : 'rgba(148, 163, 184, 0.2)',
+                              }}
                             />
                           ))}
                         </div>
@@ -443,7 +456,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
 
                       <div className="shrink-0 flex flex-col items-end gap-1">
                         {isMax ? (
-                          <span className="px-3 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-400/35 inline-block">
+                          <span className="min-h-[36px] px-3 text-[11px] font-semibold hud-label rounded-[6px] bg-[#071610] text-[var(--hud-green)] border border-[var(--hud-border-green)] inline-flex items-center">
                             Máximo
                           </span>
                         ) : (
@@ -452,13 +465,13 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                               type="button"
                               disabled={!canAfford}
                               onClick={() => onBuyUpgrade(id)}
-                              className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors flex items-center gap-1.5 font-mono-tabular cursor-pointer ${
+                              className={`hud-btn px-3.5 text-xs font-mono-tabular flex items-center gap-1.5 cursor-pointer ${
                                 canAfford
-                                  ? 'bg-violet-500 hover:bg-violet-400 text-white border-violet-300'
-                                  : 'bg-slate-800/80 text-slate-400 border-white/10 opacity-70 cursor-not-allowed'
+                                  ? 'hud-btn-active-cyan'
+                                  : 'text-[var(--hud-muted)] opacity-60 cursor-not-allowed'
                               }`}
                             >
-                              <ArrowUpRight className="w-3.5 h-3.5" />
+                              <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                               <span>
                                 Comprar · {nextCost} cr
                                 {nextCost < baseCost && (
@@ -469,7 +482,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                               </span>
                             </button>
                             {!canAfford && (
-                              <span className="text-[10px] font-mono-tabular text-amber-300/90">
+                              <span className="text-[10px] font-mono-tabular text-[var(--hud-amber-bright)]">
                                 Faltam {missingCredits} cr
                               </span>
                             )}
@@ -487,17 +500,17 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                 {/* Active Missions */}
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-200 flex items-center gap-1.5">
-                      <ClipboardList className="w-3.5 h-3.5 text-amber-400" />
+                    <span className="hud-label font-semibold text-slate-200 flex items-center gap-1.5">
+                      <ClipboardList className="w-3.5 h-3.5 text-[var(--hud-amber)]" aria-hidden="true" />
                       <span>Contratos Ativos</span>
                     </span>
-                    <span className="font-mono-tabular text-[11px] text-slate-400">
+                    <span className="font-mono-tabular text-[11px] text-[var(--hud-muted)]">
                       {player.activeMissions.length}/{MAX_ACTIVE_MISSIONS}
                     </span>
                   </div>
 
                   {player.activeMissions.length === 0 ? (
-                    <div className="bg-slate-900/55 border border-white/10 rounded-lg px-3 py-3 text-xs text-slate-400">
+                    <div className="hud-panel-subtle px-3 py-3 text-xs text-[var(--hud-muted)]">
                       Nenhum contrato ativo. Aceite até {MAX_ACTIVE_MISSIONS} missões
                       abaixo para ganhar {CURRENCY_NAME} e Reputação.
                     </div>
@@ -521,26 +534,30 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                       return (
                         <div
                           key={m.id}
-                          className="bg-slate-900/80 border border-amber-400/25 rounded-lg p-3 flex flex-col gap-2"
+                          className={`hud-panel-subtle p-3 flex flex-col gap-2 ${
+                            readyToTurnIn
+                              ? 'border-[var(--hud-border-green)]'
+                              : 'border-[var(--hud-border-amber)]'
+                          }`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-2">
                             <div className="min-w-0 flex-1">
                               <div className="flex items-center gap-1.5 flex-wrap">
                                 {m.type === 'collect' ? (
-                                  <Package className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                                  <Package className="w-3.5 h-3.5 text-[var(--hud-cyan)] shrink-0" aria-hidden="true" />
                                 ) : m.type === 'explore' ? (
-                                  <Compass className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                                  <Compass className="w-3.5 h-3.5 text-[var(--hud-amber)] shrink-0" aria-hidden="true" />
                                 ) : (
-                                  <Radio className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                                  <Radio className="w-3.5 h-3.5 text-violet-400 shrink-0" aria-hidden="true" />
                                 )}
                                 <span className="text-xs sm:text-sm font-semibold text-slate-100">
                                   {m.title}
                                 </span>
-                                <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-400/30">
+                                <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-[4px] bg-[var(--hud-amber)]/15 text-[var(--hud-amber-bright)] border border-[var(--hud-border-amber)]">
                                   +{m.rewardCredits} Cr · +{m.rewardRep} Rep
                                 </span>
                               </div>
-                              <p className="mt-0.5 text-[11px] text-slate-400">
+                              <p className="mt-0.5 text-[11px] text-[var(--hud-muted)]">
                                 {m.description}
                               </p>
                             </div>
@@ -550,35 +567,38 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                                 <button
                                   type="button"
                                   onClick={() => onTurnInMission(m.id)}
-                                  className="px-2.5 py-1.5 text-[11px] font-semibold rounded-md bg-emerald-500 hover:bg-emerald-400 text-slate-950 flex items-center gap-1 cursor-pointer transition-colors"
+                                  className="hud-btn hud-btn-active-green px-3 text-xs flex items-center gap-1.5 cursor-pointer"
                                 >
-                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                   <span>Entregar</span>
                                 </button>
                               ) : m.type === 'beacon' ? (
-                                <span className="px-2 py-1 text-[10px] font-mono-tabular rounded bg-slate-800 text-slate-300 border border-white/10">
+                                <span className="min-h-[36px] px-2.5 text-[10px] font-mono-tabular rounded-[6px] bg-[#070a14] text-slate-300 border border-[var(--hud-border-subtle)] inline-flex items-center">
                                   Pago na captura
                                 </span>
                               ) : null}
                               <button
                                 type="button"
                                 onClick={() => onAbandonMission(m.id)}
-                                className="px-2 py-1.5 text-[11px] font-medium rounded-md bg-slate-800 hover:bg-rose-500/20 text-slate-300 hover:text-rose-200 border border-white/10 hover:border-rose-400/35 flex items-center gap-1 cursor-pointer transition-colors"
+                                className="hud-btn hud-btn-danger px-3 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
                                 title="Abandonar missão"
                               >
-                                <Trash2 className="w-3 h-3" />
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                                 <span>Abandonar</span>
                               </button>
                             </div>
                           </div>
 
                           <div className="flex items-center gap-2">
-                            <div className="flex-1 h-1.5 rounded-sm bg-slate-800 overflow-hidden">
+                            <div className="flex-1 h-1.5 rounded-[2px] bg-slate-400/20 overflow-hidden">
                               <div
-                                className={`h-full transition-[width] duration-150 ${
-                                  readyToTurnIn ? 'bg-emerald-400' : 'bg-amber-400'
-                                }`}
-                                style={{ width: `${pct}%` }}
+                                className="h-full transition-[width] duration-150"
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: readyToTurnIn
+                                    ? 'var(--hud-green)'
+                                    : 'var(--hud-amber)',
+                                }}
                               />
                             </div>
                             <span className="text-[11px] font-mono-tabular text-slate-300 shrink-0">
@@ -596,12 +616,12 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                 </div>
 
                 {/* Hourly Offers */}
-                <div className="flex flex-col gap-2 pt-2 border-t border-white/10">
+                <div className="flex flex-col gap-2 pt-3 border-t border-[var(--hud-border-subtle)]">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-slate-200">
-                      Ofertas da Hora (Painel de Despacho)
+                    <span className="hud-label font-semibold text-slate-200">
+                      Ofertas da Hora (Despacho)
                     </span>
-                    <span className="text-[11px] text-slate-400">
+                    <span className="text-[11px] text-[var(--hud-muted)]">
                       Renova a cada hora
                     </span>
                   </div>
@@ -613,32 +633,32 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                     return (
                       <div
                         key={offer.id}
-                        className="bg-slate-900/75 border border-white/10 rounded-lg p-3 flex flex-wrap items-center justify-between gap-3"
+                        className="hud-panel-subtle p-3 flex flex-wrap items-center justify-between gap-3"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
                             {offer.type === 'collect' ? (
-                              <Package className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                              <Package className="w-3.5 h-3.5 text-[var(--hud-cyan)] shrink-0" aria-hidden="true" />
                             ) : offer.type === 'explore' ? (
-                              <Compass className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <Compass className="w-3.5 h-3.5 text-[var(--hud-amber)] shrink-0" aria-hidden="true" />
                             ) : (
-                              <Radio className="w-3.5 h-3.5 text-violet-400 shrink-0" />
+                              <Radio className="w-3.5 h-3.5 text-violet-400 shrink-0" aria-hidden="true" />
                             )}
                             <span className="text-xs sm:text-sm font-semibold text-slate-100">
                               {offer.title}
                             </span>
-                            <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded bg-teal-500/15 text-teal-300 border border-teal-400/30">
+                            <span className="text-[10px] font-mono-tabular px-1.5 py-0.5 rounded-[4px] bg-[#071610] text-[var(--hud-green)] border border-[var(--hud-border-green)]">
                               +{offer.rewardCredits} Cr · +{offer.rewardRep} Rep
                             </span>
                           </div>
-                          <p className="mt-0.5 text-[11px] text-slate-400">
+                          <p className="mt-0.5 text-[11px] text-[var(--hud-muted)]">
                             {offer.description}
                           </p>
                         </div>
 
                         <div className="shrink-0">
                           {alreadyTaken ? (
-                            <span className="px-2.5 py-1.5 text-[11px] font-medium rounded-md bg-slate-800 text-slate-400 border border-white/10 inline-block">
+                            <span className="min-h-[36px] px-3 text-[11px] font-medium rounded-[6px] bg-[#070a14] text-[var(--hud-muted)] border border-[var(--hud-border-subtle)] inline-flex items-center">
                               Já aceita
                             </span>
                           ) : (
@@ -646,10 +666,10 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                               type="button"
                               disabled={disabled}
                               onClick={() => onAcceptMission(offer)}
-                              className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                              className={`hud-btn px-4 text-xs hud-label cursor-pointer ${
                                 !disabled
-                                  ? 'bg-teal-500 hover:bg-teal-400 text-slate-950 border-teal-300'
-                                  : 'bg-slate-800/80 text-slate-400 border-white/10 opacity-60 cursor-not-allowed'
+                                  ? 'hud-btn-active-cyan'
+                                  : 'text-[var(--hud-muted)] opacity-60 cursor-not-allowed'
                               }`}
                             >
                               {atMissionLimit ? 'Limite 3/3' : 'Aceitar'}
@@ -666,37 +686,38 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
             {activeTab === 'services' && (
               <div className="flex flex-col gap-3">
                 {discountPct > 0 && (
-                  <div className="px-3 py-1.5 rounded-lg bg-teal-500/10 border border-teal-400/25 text-[11px] text-teal-200 font-mono-tabular">
+                  <div className="hud-panel-subtle px-3 py-2 border-[var(--hud-border-green)] text-[11px] text-[var(--hud-green)] font-mono-tabular">
                     Desconto de reputação aplicado: -{discountPct}% nos serviços da estação
                   </div>
                 )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   {/* Refuel card */}
-                  <div className="bg-slate-900/75 border border-white/10 rounded-lg p-3.5 flex flex-col justify-between gap-3">
+                  <div className="hud-panel-subtle p-3.5 flex flex-col justify-between gap-3">
                     <div>
                       <div className="flex items-center justify-between text-xs">
                         <span className="flex items-center gap-1.5 font-semibold text-slate-100">
-                          <Fuel className="w-4 h-4 text-cyan-400" />
+                          <Fuel className="w-4 h-4 text-[var(--hud-cyan)]" aria-hidden="true" />
                           <span>Reabastecer</span>
                         </span>
-                        <span className="font-mono-tabular text-cyan-300 font-semibold">
+                        <span className="font-mono-tabular text-[var(--hud-cyan-bright)] font-semibold">
                           {Math.round(player.fuel)} / {player.maxFuel}
                         </span>
                       </div>
-                      <div className="mt-2 w-full h-2 rounded-sm bg-slate-800 overflow-hidden">
+                      <div className="mt-2 w-full h-2 rounded-[2px] bg-slate-400/20 overflow-hidden">
                         <div
-                          className={`h-full ${
-                            player.reserveMode
-                              ? 'bg-rose-500'
+                          className="h-full"
+                          style={{
+                            width: `${fuelPct}%`,
+                            backgroundColor: player.reserveMode
+                              ? 'var(--hud-red)'
                               : fuelPct < 25
-                                ? 'bg-amber-400'
-                                : 'bg-cyan-400'
-                          }`}
-                          style={{ width: `${fuelPct}%` }}
+                                ? 'var(--hud-amber)'
+                                : 'var(--hud-cyan)',
+                          }}
                         />
                       </div>
-                      <p className="mt-2 text-[11px] text-slate-400">
+                      <p className="mt-2 text-[11px] text-[var(--hud-muted)]">
                         Taxa da estação: {fuelPointRate} Crédito por ponto de
                         combustível.
                       </p>
@@ -707,9 +728,9 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                         type="button"
                         disabled={!fuelQuote.canAffordAny}
                         onClick={onBuyRefuel}
-                        className="w-full px-3 py-2 text-xs font-semibold rounded-lg border bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border-cyan-400/45 disabled:opacity-45 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 cursor-pointer font-mono-tabular"
+                        className="hud-btn w-full px-3 text-xs font-semibold border-[var(--hud-border)] text-[var(--hud-cyan-bright)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 cursor-pointer font-mono-tabular"
                       >
-                        <Fuel className="w-3.5 h-3.5" />
+                        <Fuel className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>
                           {fuelQuote.missingPoints <= 0
                             ? 'Tanque cheio'
@@ -719,7 +740,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                         </span>
                       </button>
                       {fuelQuote.missingPoints > 0 && !fuelQuote.canAffordAny && (
-                        <span className="text-[10px] text-center font-mono-tabular text-amber-300/90">
+                        <span className="text-[10px] text-center font-mono-tabular text-[var(--hud-amber-bright)]">
                           Faltam {Math.max(1, minOneFuelCost - player.credits)} cr (completo: {fuelQuote.fullCost} cr)
                         </span>
                       )}
@@ -727,30 +748,32 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                   </div>
 
                   {/* Repair hull card */}
-                  <div className="bg-slate-900/75 border border-white/10 rounded-lg p-3.5 flex flex-col justify-between gap-3">
+                  <div className="hud-panel-subtle p-3.5 flex flex-col justify-between gap-3">
                     <div>
                       <div className="flex items-center justify-between text-xs">
                         <span className="flex items-center gap-1.5 font-semibold text-slate-100">
-                          <Shield className="w-4 h-4 text-emerald-400" />
+                          <Shield className="w-4 h-4 text-[var(--hud-green)]" aria-hidden="true" />
                           <span>Reparar casco</span>
                         </span>
-                        <span className="font-mono-tabular text-emerald-300 font-semibold">
+                        <span className="font-mono-tabular text-[var(--hud-green)] font-semibold">
                           {Math.round(player.hull)} / {player.maxHull}
                         </span>
                       </div>
-                      <div className="mt-2 w-full h-2 rounded-sm bg-slate-800 overflow-hidden">
+                      <div className="mt-2 w-full h-2 rounded-[2px] bg-slate-400/20 overflow-hidden">
                         <div
-                          className={`h-full ${
-                            hullPct < 35
-                              ? 'bg-rose-500'
-                              : hullPct < 65
-                                ? 'bg-amber-400'
-                                : 'bg-emerald-400'
-                          }`}
-                          style={{ width: `${hullPct}%` }}
+                          className="h-full"
+                          style={{
+                            width: `${hullPct}%`,
+                            backgroundColor:
+                              hullPct < 35
+                                ? 'var(--hud-red)'
+                                : hullPct < 65
+                                  ? 'var(--hud-amber)'
+                                  : 'var(--hud-green)',
+                          }}
                         />
                       </div>
-                      <p className="mt-2 text-[11px] text-slate-400">
+                      <p className="mt-2 text-[11px] text-[var(--hud-muted)]">
                         Taxa da estação: {hullPointRate} Créditos por ponto de
                         casco restaurado.
                       </p>
@@ -761,9 +784,9 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                         type="button"
                         disabled={!hullQuote.canAffordAny}
                         onClick={onBuyRepair}
-                        className="w-full px-3 py-2 text-xs font-semibold rounded-lg border bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border-emerald-400/45 disabled:opacity-45 disabled:cursor-not-allowed transition-colors flex items-center justify-center gap-1.5 cursor-pointer font-mono-tabular"
+                        className="hud-btn w-full px-3 text-xs font-semibold border-[var(--hud-border-green)] text-[var(--hud-green)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 cursor-pointer font-mono-tabular"
                       >
-                        <Wrench className="w-3.5 h-3.5" />
+                        <Wrench className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                         <span>
                           {hullQuote.missingPoints <= 0
                             ? 'Casco intacto'
@@ -773,7 +796,7 @@ export const StoreModal: React.FC<StoreModalProps> = React.memo(
                         </span>
                       </button>
                       {hullQuote.missingPoints > 0 && !hullQuote.canAffordAny && (
-                        <span className="text-[10px] text-center font-mono-tabular text-amber-300/90">
+                        <span className="text-[10px] text-center font-mono-tabular text-[var(--hud-amber-bright)]">
                           Faltam {Math.max(1, minOneHullCost - player.credits)} cr (completo: {hullQuote.fullCost} cr)
                         </span>
                       )}

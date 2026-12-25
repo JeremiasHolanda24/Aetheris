@@ -90,8 +90,8 @@ export interface FloraParams {
   density: number;  // default 1 (0..1.5)
 }
 
-/** Multiplicador máximo dos sliders de volume dos propulsores (300%). */
-export const AUDIO_VOLUME_MAX = 3;
+/** Multiplicador máximo dos sliders de volume dos propulsores (150%, sendo 100% o antigo 300%). */
+export const AUDIO_VOLUME_MAX = 1.5;
 
 export interface AudioParams {
   thrusterVolume: number; // 0..AUDIO_VOLUME_MAX (default 1.0)
@@ -314,6 +314,36 @@ export interface PoiHudMarkerState {
   color: string;
   type: PoiType;
   label: string;
+}
+
+export type LockedTargetKind = 'none' | 'drone' | 'beacon';
+
+export interface LockedTargetHudState {
+  active: boolean;
+  kind: LockedTargetKind;
+  label: string;
+  x: number;
+  y: number;
+  onScreen: boolean;
+  distance: number;
+  angleDeg: number;
+}
+
+export type ScannerMode = 'scan' | 'mine';
+
+export interface ScannerHudState {
+  visible: boolean;
+  mode: ScannerMode;
+  hasTarget: boolean;
+  targetLabel: string;
+  targetCategory: 'Flora' | 'Mineral' | '';
+  alreadyScanned: boolean;
+  scanReward: number;
+  harvestResourceLabel: string;
+  distance: number;
+  active: boolean;
+  progress: number;
+  inventoryFull: boolean;
 }
 
 export interface CollectHudState {

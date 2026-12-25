@@ -26,6 +26,7 @@ import {
   SimulationConfig,
   StationColliderStats,
 } from '../../types/simulation';
+import type { PlayerStateSnapshot } from '../../engine/playerState';
 import type { StationTestSpot } from '../../engine/SpaceStationManager';
 import { AudioTab } from './AudioTab';
 import { ControlsTab } from './ControlsTab';
@@ -44,6 +45,7 @@ const LazyDebugTelemetryReadout = lazy(() =>
 
 export interface PauseMenuProps {
   config: SimulationConfig;
+  player: PlayerStateSnapshot;
   diagnostics: DiagnosticFlags;
   dockOpen: boolean;
   activeSliderId: string | null;
@@ -101,6 +103,7 @@ export interface PauseMenuProps {
 export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
   ({
     config,
+    player,
     diagnostics,
     dockOpen,
     activeSliderId,
@@ -262,6 +265,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
             <div className="flex-1 min-h-0 overflow-y-auto pr-1 pb-2">
               {activeTab === 'game' && (
                 <GameTab
+                  player={player}
                   onLaunchOrbit={onLaunchOrbit}
                   onLandSurface={onLandSurface}
                   onRelocateTarget={onRelocateTarget}

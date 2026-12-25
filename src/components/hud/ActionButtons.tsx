@@ -4,17 +4,25 @@ import {
   Eye,
   Flame,
   LocateFixed,
+  Pickaxe,
+  ScanLine,
   Wind,
 } from 'lucide-react';
-import { CharacterCameraMode, PlayerMode } from '../../types/simulation';
+import {
+  CharacterCameraMode,
+  PlayerMode,
+  ScannerMode,
+} from '../../types/simulation';
 
 interface ActionButtonsProps {
   playerMode: PlayerMode;
   characterCamera: CharacterCameraMode;
+  scannerMode?: ScannerMode;
   jetpackEnabled: boolean;
   dampenersEnabled: boolean;
   targetLocked: boolean;
   onToggleCharacterCamera: () => void;
+  onToggleScannerMode?: () => void;
   onToggleJetpack: () => void;
   onToggleDampeners: () => void;
   onToggleLanding: () => void;
@@ -25,10 +33,12 @@ export const ActionButtons: React.FC<ActionButtonsProps> = React.memo(
   ({
     playerMode,
     characterCamera,
+    scannerMode = 'scan',
     jetpackEnabled,
     dampenersEnabled,
     targetLocked,
     onToggleCharacterCamera,
+    onToggleScannerMode,
     onToggleJetpack,
     onToggleDampeners,
     onToggleLanding,
@@ -38,6 +48,27 @@ export const ActionButtons: React.FC<ActionButtonsProps> = React.memo(
       return (
         <div className="pointer-events-auto flex flex-col items-end gap-2">
           <div className="flex items-center gap-2">
+            {characterCamera === 'first' && onToggleScannerMode && (
+              <button
+                type="button"
+                onClick={onToggleScannerMode}
+                className={`hud-btn px-3 text-xs font-medium whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+                  scannerMode === 'scan'
+                    ? 'hud-btn-active-cyan'
+                    : 'hud-btn-active-amber'
+                }`}
+                title="Alternar Scan / Coleta (F)"
+                aria-pressed={scannerMode === 'mine'}
+              >
+                {scannerMode === 'scan' ? (
+                  <ScanLine className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Pickaxe className="w-4 h-4" aria-hidden="true" />
+                )}
+                <span>{scannerMode === 'scan' ? 'Scan' : 'Coleta'}</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onToggleCharacterCamera}

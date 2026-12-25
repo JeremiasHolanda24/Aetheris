@@ -6,10 +6,12 @@ import {
   ArrowUpFromLine,
   Eye,
   Flame,
+  Footprints,
   Gauge,
   LocateFixed,
   Pickaxe,
   RotateCw,
+  ScanLine,
   Settings,
   Smartphone,
   Store,
@@ -21,6 +23,7 @@ import {
   CharacterCameraMode,
   LandingState,
   PlayerMode,
+  ScannerMode,
   StationKioskId,
 } from '../types/simulation';
 
@@ -28,6 +31,7 @@ interface MobileControlsProps {
   visible: boolean;
   playerMode: PlayerMode;
   characterCamera: CharacterCameraMode;
+  scannerMode?: ScannerMode;
   jetpackEnabled: boolean;
   dampenersEnabled: boolean;
   targetLocked: boolean;
@@ -44,6 +48,7 @@ interface MobileControlsProps {
   onDismissPortrait: () => void;
   onRequestLandscapeFullscreen: () => void;
   onToggleTargetLock: () => void;
+  onToggleScannerMode?: () => void;
   onToggleLanding: () => void;
   onToggleCharacterCamera: () => void;
   onToggleJetpack: () => void;
@@ -58,6 +63,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     visible,
     playerMode,
     characterCamera,
+    scannerMode = 'scan',
     jetpackEnabled,
     dampenersEnabled,
     targetLocked,
@@ -74,6 +80,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     onDismissPortrait,
     onRequestLandscapeFullscreen,
     onToggleTargetLock,
+    onToggleScannerMode,
     onToggleLanding,
     onToggleCharacterCamera,
     onToggleJetpack,
@@ -95,14 +102,21 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     const activeStickPointerRef = useRef<number | null>(null);
     const stickZoneRef = useRef<HTMLDivElement | null>(null);
     const puckRef = useRef<HTMLDivElement | null>(null);
+    const stickSprintHintRef = useRef<HTMLDivElement | null>(null);
     const stickActiveRef = useRef(false);
+    const stickSprintingRef = useRef(false);
+    const autoSprintRef = useRef(false);
+    const sprintLockedRef = useRef(false);
+    const dragLockHoverRef = useRef(false);
+    const [sprintLockedUi, setSprintLockedUi] = useState(false);
+    const [dragLockHoverUi, setDragLockHoverUi] = useState(false);
     const stickMetricsRef = useRef({
       cx: 0,
       cy: 0,
       maxRadius: 48,
       valid: false,
     });
-    const lastEmittedStickRef = useRef({ turn: 0, pitch: 0 });
+    const lastEmittedStickRef = useRef({ turn: 0, pitch: 0, boost: false });
     const virtualInputRef = useRef<VirtualInputs>({
       turn: 0,
       pitch: 0,
@@ -124,28 +138,38 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     });
 
     const applyStickVisual = useCallback(
-      (dx: number, dy: number, active: boolean) => {
+      (dx: number, dy: number, active: boolean, sprinting = false) => {
         const puck = puckRef.current;
         if (puck) {
           puck.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0)`;
         }
-        if (stickActiveRef.current === active) return;
+        if (
+          stickActiveRef.current === active &&
+          stickSprintingRef.current === sprinting
+        ) {
+          return;
+        }
         stickActiveRef.current = active;
+        stickSprintingRef.current = sprinting;
 
         const zone = stickZoneRef.current;
         if (zone) {
-          zone.classList.toggle('border-[var(--hud-amber)]', active);
-          zone.classList.toggle('bg-[#0b1020]/70', active);
-          zone.classList.toggle('border-[var(--hud-border)]', !active);
-          zone.classList.toggle('bg-[#0b1020]/45', !active);
+          zone.classList.toggle('border-[var(--hud-amber)]', active || sprinting);
+          zone.classList.toggle('bg-[#0b1020]/70', active || sprinting);
+          zone.classList.toggle('border-[var(--hud-border)]', !active && !sprinting);
+          zone.classList.toggle('bg-[#0b1020]/45', !active && !sprinting);
         }
         if (puck) {
-          puck.classList.toggle('bg-[var(--hud-amber)]', active);
-          puck.classList.toggle('border-[var(--hud-amber-bright)]', active);
-          puck.classList.toggle('text-[#050812]', active);
-          puck.classList.toggle('bg-[#0b1020]/90', !active);
-          puck.classList.toggle('border-[var(--hud-cyan)]', !active);
-          puck.classList.toggle('text-[var(--hud-cyan-bright)]', !active);
+          puck.classList.toggle('bg-[var(--hud-amber)]', sprinting);
+          puck.classList.toggle('border-[var(--hud-amber-bright)]', sprinting);
+          puck.classList.toggle('text-[#050812]', sprinting);
+          puck.classList.toggle('bg-[#0b1020]/90', !sprinting);
+          puck.classList.toggle('border-[var(--hud-cyan)]', !sprinting);
+          puck.classList.toggle('text-[var(--hud-cyan-bright)]', !sprinting);
+        }
+        const sprintHint = stickSprintHintRef.current;
+        if (sprintHint) {
+          sprintHint.style.opacity = sprinting ? '1' : '0.45';
         }
       },
       [],
@@ -165,24 +189,12 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
 
     const emitCombinedInputs = useCallback(
       (force = false) => {
-        const { turn, pitch } = stickStateRef.current;
-        if (!force) {
-          const prev = lastEmittedStickRef.current;
-          const snappedToEdge =
-            (turn === 0 && prev.turn !== 0) ||
-            (pitch === 0 && prev.pitch !== 0) ||
-            (Math.abs(turn) === 1 && Math.abs(prev.turn) !== 1) ||
-            (Math.abs(pitch) === 1 && Math.abs(prev.pitch) !== 1);
-          if (
-            !snappedToEdge &&
-            Math.abs(turn - prev.turn) < 0.005 &&
-            Math.abs(pitch - prev.pitch) < 0.005
-          ) {
-            return;
-          }
-        }
-        lastEmittedStickRef.current.turn = turn;
-        lastEmittedStickRef.current.pitch = pitch;
+        const isChar = playerMode === 'character';
+        const stickHeld = activeStickPointerRef.current !== null;
+        const lockedSprint = isChar && sprintLockedRef.current;
+        const turn = stickStateRef.current.turn;
+        const pitch =
+          lockedSprint && !stickHeld ? 1 : stickStateRef.current.pitch;
 
         const {
           thrustPressed,
@@ -193,22 +205,46 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
           collectPressed,
         } = pedalStateRef.current;
 
+        const effectiveBoost = isChar
+          ? boostPressed || autoSprintRef.current || lockedSprint
+          : boostPressed;
+
+        if (!force) {
+          const prev = lastEmittedStickRef.current;
+          const snappedToEdge =
+            (turn === 0 && prev.turn !== 0) ||
+            (pitch === 0 && prev.pitch !== 0) ||
+            (Math.abs(turn) === 1 && Math.abs(prev.turn) !== 1) ||
+            (Math.abs(pitch) === 1 && Math.abs(prev.pitch) !== 1);
+          if (
+            !snappedToEdge &&
+            prev.boost === effectiveBoost &&
+            Math.abs(turn - prev.turn) < 0.005 &&
+            Math.abs(pitch - prev.pitch) < 0.005
+          ) {
+            return;
+          }
+        }
+        lastEmittedStickRef.current.turn = turn;
+        lastEmittedStickRef.current.pitch = pitch;
+        lastEmittedStickRef.current.boost = effectiveBoost;
+
         let pedalThrust = 0;
-        if (thrustPressed || boostPressed) pedalThrust += 1;
+        if (thrustPressed || (!isChar && boostPressed)) pedalThrust += 1;
         if (brakePressed) pedalThrust -= 0.5;
 
         const out = virtualInputRef.current;
         out.turn = turn;
         out.pitch = pitch;
         out.thrust = Math.max(-0.5, Math.min(1, pedalThrust));
-        out.boost = boostPressed;
+        out.boost = effectiveBoost;
         out.firing = false;
         out.charUp = charUpPressed;
         out.charDown = charDownPressed;
         out.collect = collectPressed;
         onVirtualInputChange(out);
       },
-      [onVirtualInputChange],
+      [onVirtualInputChange, playerMode],
     );
 
     useEffect(() => {
@@ -226,6 +262,13 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     }, []);
 
     useEffect(() => {
+      if (!visible || playerMode !== 'character') {
+        autoSprintRef.current = false;
+        sprintLockedRef.current = false;
+        dragLockHoverRef.current = false;
+        setSprintLockedUi(false);
+        setDragLockHoverUi(false);
+      }
       if (!visible) {
         stickStateRef.current.turn = 0;
         stickStateRef.current.pitch = 0;
@@ -237,7 +280,7 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
         pedalStateRef.current.collectPressed = false;
         activeStickPointerRef.current = null;
         stickMetricsRef.current.valid = false;
-        applyStickVisual(0, 0, false);
+        applyStickVisual(0, 0, false, false);
         setPedalsUi({
           thrust: false,
           boost: false,
@@ -247,16 +290,34 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
           collect: false,
         });
         emitCombinedInputs(true);
+      } else {
+        emitCombinedInputs(true);
       }
-    }, [visible, applyStickVisual, emitCombinedInputs]);
+    }, [visible, playerMode, applyStickVisual, emitCombinedInputs]);
+
+    const setSprintLocked = useCallback(
+      (locked: boolean) => {
+        if (sprintLockedRef.current === locked) return;
+        sprintLockedRef.current = locked;
+        setSprintLockedUi(locked);
+        if (activeStickPointerRef.current === null) {
+          const puckY = locked ? -(stickMetricsRef.current.maxRadius * 0.72) : 0;
+          applyStickVisual(0, puckY, locked, locked);
+        }
+        emitCombinedInputs(true);
+      },
+      [applyStickVisual, emitCombinedInputs],
+    );
 
     const updateStickFromPointer = (clientX: number, clientY: number) => {
       const metrics = stickMetricsRef.current;
       if (!metrics.valid && !measureStickMetrics()) return;
       const { cx, cy, maxRadius } = metrics;
 
-      let dx = clientX - cx;
-      let dy = clientY - cy;
+      const rawDx = clientX - cx;
+      const rawDy = clientY - cy;
+      let dx = rawDx;
+      let dy = rawDy;
       const distSq = dx * dx + dy * dy;
 
       if (distSq > maxRadius * maxRadius) {
@@ -283,9 +344,40 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
           : (Math.sign(rawPitch) * (Math.abs(rawPitch) - deadzone)) /
             (1 - deadzone);
 
+      if (playerMode === 'character') {
+        // Cancel sprint lock when pulling the stick back
+        if (sprintLockedRef.current && rawPitch < -0.35) {
+          sprintLockedRef.current = false;
+          setSprintLockedUi(false);
+        }
+
+        // Classic FPS auto-sprint on pushing stick nearly all the way forward (with hysteresis)
+        const forwardZone = autoSprintRef.current
+          ? rawPitch >= 0.72 && Math.abs(rawTurn) <= 0.65
+          : rawPitch >= 0.84 && Math.abs(rawTurn) <= 0.55;
+        autoSprintRef.current = forwardZone;
+
+        // Drag-up-to-lock zone directly above the joystick
+        const inLockZone =
+          rawDy <= -(maxRadius * 1.25) && Math.abs(rawDx) <= maxRadius * 0.85;
+        if (inLockZone !== dragLockHoverRef.current) {
+          dragLockHoverRef.current = inLockZone;
+          setDragLockHoverUi(inLockZone);
+        }
+      } else {
+        autoSprintRef.current = false;
+        if (dragLockHoverRef.current) {
+          dragLockHoverRef.current = false;
+          setDragLockHoverUi(false);
+        }
+      }
+
       stickStateRef.current.turn = turn;
       stickStateRef.current.pitch = pitch;
-      applyStickVisual(dx, dy, true);
+      const sprintingNow =
+        playerMode === 'character' &&
+        (autoSprintRef.current || sprintLockedRef.current);
+      applyStickVisual(dx, dy, true, sprintingNow);
       emitCombinedInputs(false);
     };
 
@@ -307,10 +399,28 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
     const handleStickPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
       if (activeStickPointerRef.current !== e.pointerId) return;
       e.preventDefault();
+      const lockOnRelease =
+        playerMode === 'character' && dragLockHoverRef.current;
+      dragLockHoverRef.current = false;
+      setDragLockHoverUi(false);
       activeStickPointerRef.current = null;
+      autoSprintRef.current = false;
       stickStateRef.current.turn = 0;
       stickStateRef.current.pitch = 0;
-      applyStickVisual(0, 0, false);
+
+      if (lockOnRelease) {
+        sprintLockedRef.current = true;
+        setSprintLockedUi(true);
+      }
+
+      const stillLocked =
+        playerMode === 'character' && sprintLockedRef.current;
+      if (stillLocked) {
+        const lockPuckY = -(stickMetricsRef.current.maxRadius * 0.72);
+        applyStickVisual(0, lockPuckY, true, true);
+      } else {
+        applyStickVisual(0, 0, false, false);
+      }
       emitCombinedInputs(true);
     };
 
@@ -378,47 +488,81 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
           <div className="pointer-events-none hidden [@media(min-height:220px)]:flex fixed inset-x-0 bottom-0 z-15 items-end justify-between px-5 pb-5 sm:px-8 sm:pb-6">
             {/* LEFT THUMB ZONE */}
             <div
-              ref={stickZoneRef}
-              onPointerDown={handleStickPointerDown}
-              onPointerMove={handleStickPointerMove}
-              onPointerUp={handleStickPointerUp}
-              onPointerCancel={handleStickPointerUp}
+              className="pointer-events-none flex flex-col items-center gap-2.5"
               style={{
-                touchAction: 'none',
                 marginLeft: 'env(safe-area-inset-left)',
                 marginBottom: 'env(safe-area-inset-bottom)',
               }}
-              className="pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border flex items-center justify-center bg-[#0b1020]/45 border-[var(--hud-border)] transition-colors"
-              aria-label={
-                playerMode === 'character'
-                  ? 'Analógico de movimento'
-                  : 'Manche 3D (Direção, Subir e Descer)'
-              }
             >
-              <div className="absolute inset-x-5 h-px bg-white/10 pointer-events-none" />
-              <div className="absolute inset-y-5 w-px bg-white/10 pointer-events-none" />
-              <span className="absolute top-1.5 text-[9px] font-medium text-[var(--hud-cyan-bright)]/80 pointer-events-none">
-                ▲
-              </span>
-              <span className="absolute bottom-1.5 text-[9px] font-medium text-[var(--hud-muted)] pointer-events-none">
-                ▼
-              </span>
-              <span className="absolute left-2 text-[10px] font-medium text-[var(--hud-muted)] pointer-events-none">
-                ‹
-              </span>
-              <span className="absolute right-2 text-[10px] font-medium text-[var(--hud-muted)] pointer-events-none">
-                ›
-              </span>
+              {playerMode === 'character' && (
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setSprintLocked(!sprintLockedRef.current);
+                  }}
+                  style={{ touchAction: 'none' }}
+                  className={`pointer-events-auto w-11 h-11 rounded-full border flex items-center justify-center cursor-pointer transition-colors hud-focus ${
+                    sprintLockedUi || dragLockHoverUi
+                      ? 'hud-btn-active-amber scale-105'
+                      : 'bg-[#0b1020]/75 border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)]'
+                  }`}
+                  aria-label="Travar corrida automática"
+                  aria-pressed={sprintLockedUi}
+                >
+                  <Footprints className="w-4 h-4" aria-hidden="true" />
+                </button>
+              )}
 
               <div
-                ref={puckRef}
-                className="w-12 h-12 rounded-full border pointer-events-none flex items-center justify-center bg-[#0b1020]/90 border-[var(--hud-cyan)] text-[var(--hud-cyan-bright)]"
-                style={{
-                  transform: 'translate3d(0px, 0px, 0)',
-                  willChange: 'transform',
-                }}
+                ref={stickZoneRef}
+                onPointerDown={handleStickPointerDown}
+                onPointerMove={handleStickPointerMove}
+                onPointerUp={handleStickPointerUp}
+                onPointerCancel={handleStickPointerUp}
+                style={{ touchAction: 'none' }}
+                className="pointer-events-auto relative w-32 h-32 sm:w-36 sm:h-36 rounded-full border flex items-center justify-center bg-[#0b1020]/45 border-[var(--hud-border)] transition-colors"
+                aria-label={
+                  playerMode === 'character'
+                    ? 'Analógico de movimento (empurre para frente para correr)'
+                    : 'Manche 3D (Direção, Subir e Descer)'
+                }
               >
-                <div className="w-2 h-2 rounded-full bg-current opacity-85" />
+                <div className="absolute inset-x-5 h-px bg-white/10 pointer-events-none" />
+                <div className="absolute inset-y-5 w-px bg-white/10 pointer-events-none" />
+                <span className="absolute top-1.5 text-[9px] font-medium text-[var(--hud-cyan-bright)]/80 pointer-events-none">
+                  ▲
+                </span>
+                {playerMode === 'character' && (
+                  <div
+                    ref={stickSprintHintRef}
+                    style={{ opacity: 0.45 }}
+                    className="absolute top-4 text-[8px] font-bold hud-label text-[var(--hud-amber-bright)] pointer-events-none"
+                  >
+                    CORRER
+                  </div>
+                )}
+                <span className="absolute bottom-1.5 text-[9px] font-medium text-[var(--hud-muted)] pointer-events-none">
+                  ▼
+                </span>
+                <span className="absolute left-2 text-[10px] font-medium text-[var(--hud-muted)] pointer-events-none">
+                  ‹
+                </span>
+                <span className="absolute right-2 text-[10px] font-medium text-[var(--hud-muted)] pointer-events-none">
+                  ›
+                </span>
+
+                <div
+                  ref={puckRef}
+                  className="w-12 h-12 rounded-full border pointer-events-none flex items-center justify-center bg-[#0b1020]/90 border-[var(--hud-cyan)] text-[var(--hud-cyan-bright)]"
+                  style={{
+                    transform: 'translate3d(0px, 0px, 0)',
+                    willChange: 'transform',
+                  }}
+                >
+                  <div className="w-2 h-2 rounded-full bg-current opacity-85" />
+                </div>
               </div>
             </div>
 
@@ -487,6 +631,75 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                           COLETAR
                         </span>
                       </button>
+                    )}
+
+                    {!nearStationInteract && characterCamera === 'first' && (
+                      <>
+                        {onToggleScannerMode && (
+                          <button
+                            type="button"
+                            onPointerDown={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              onToggleScannerMode();
+                            }}
+                            style={{ touchAction: 'none' }}
+                            className={`hud-btn min-w-[78px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer ${
+                              scannerMode === 'scan'
+                                ? 'hud-btn-active-cyan'
+                                : 'hud-btn-active-amber'
+                            }`}
+                            aria-label="Alternar modo do scanner"
+                            aria-pressed={scannerMode === 'mine'}
+                          >
+                            {scannerMode === 'scan' ? (
+                              <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
+                            ) : (
+                              <Pickaxe className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
+                            <span className="hud-label text-[10px] font-semibold leading-none">
+                              {scannerMode === 'scan' ? 'SCAN' : 'COLETA'}
+                            </span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onPointerDown={(e) => {
+                            e.preventDefault();
+                            e.currentTarget.setPointerCapture(e.pointerId);
+                            setPedal('collectPressed', true);
+                          }}
+                          onPointerUp={(e) => {
+                            e.preventDefault();
+                            setPedal('collectPressed', false);
+                          }}
+                          onPointerCancel={() => setPedal('collectPressed', false)}
+                          style={{ touchAction: 'none' }}
+                          className={`hud-btn min-w-[84px] h-[44px] px-2.5 flex items-center justify-center gap-1 cursor-pointer ${
+                            pedalsUi.collect
+                              ? scannerMode === 'scan'
+                                ? 'hud-btn-active-cyan'
+                                : 'hud-btn-active-amber'
+                              : scannerMode === 'scan'
+                                ? 'border-[var(--hud-border)] text-[var(--hud-cyan-bright)]'
+                                : 'border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)]'
+                          }`}
+                          aria-label={
+                            scannerMode === 'scan'
+                              ? 'Segurar para escanear'
+                              : 'Segurar para coletar'
+                          }
+                        >
+                          {scannerMode === 'scan' ? (
+                            <ScanLine className="w-3.5 h-3.5" aria-hidden="true" />
+                          ) : (
+                            <Pickaxe className="w-3.5 h-3.5" aria-hidden="true" />
+                          )}
+                          <span className="hud-label text-[10px] font-semibold leading-none">
+                            {scannerMode === 'scan' ? 'ESCANEAR' : 'MINERAR'}
+                          </span>
+                        </button>
+                      </>
                     )}
 
                     <button
@@ -567,32 +780,6 @@ export const MobileControls: React.FC<MobileControlsProps> = React.memo(
                         <Flame className="w-4 h-4" aria-hidden="true" />
                         <span className="hud-label text-[9px] leading-none">
                           Jetpack
-                        </span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onPointerDown={(e) => {
-                          e.preventDefault();
-                          e.currentTarget.setPointerCapture(e.pointerId);
-                          setPedal('boostPressed', true);
-                        }}
-                        onPointerUp={(e) => {
-                          e.preventDefault();
-                          setPedal('boostPressed', false);
-                        }}
-                        onPointerCancel={() => setPedal('boostPressed', false)}
-                        style={{ touchAction: 'none' }}
-                        className={`hud-btn w-15 h-12 flex flex-col items-center justify-center gap-0.5 cursor-pointer ${
-                          pedalsUi.boost
-                            ? 'hud-btn-active-amber'
-                            : 'text-[var(--hud-amber-bright)] border-[var(--hud-border-amber)]'
-                        }`}
-                        aria-label="Correr / Impulso"
-                      >
-                        <Gauge className="w-4 h-4" aria-hidden="true" />
-                        <span className="hud-label text-[9px] leading-none">
-                          Correr
                         </span>
                       </button>
                     </div>

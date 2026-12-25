@@ -18,19 +18,21 @@ export interface BiomeSample {
   M: number;
 }
 
-// Editable biome color table
-const COLOR_OCEAN_DEEP = new THREE.Color(0x0b2a6b);
-const COLOR_OCEAN_SHALLOW = new THREE.Color(0x2aa6b8);
-const COLOR_BEACH = new THREE.Color(0xe2d3a0);
-const COLOR_TUNDRA = new THREE.Color(0x8a8f7a);
-const COLOR_TAIGA = new THREE.Color(0x2f5d3a);
-const COLOR_DESERT = new THREE.Color(0xd9b26f);
-const COLOR_JUNGLE = new THREE.Color(0x1f7a3a);
-const COLOR_GRASSLAND = new THREE.Color(0x7fae4a);
-const COLOR_ROCK = new THREE.Color(0x6b6560);
-const COLOR_SNOW = new THREE.Color(0xf4f7fb);
-const COLOR_POLAR_ICE = new THREE.Color(0xe8f1fb);
-const COLOR_POLAR_SEA_ICE = new THREE.Color(0xdbeafe);
+// Harmonious biome color table
+export const BIOME_ROCK_HEX = 0x6c625a;
+
+const COLOR_OCEAN_DEEP = new THREE.Color(0x072459);
+const COLOR_OCEAN_SHALLOW = new THREE.Color(0x1fb3b8);
+const COLOR_BEACH = new THREE.Color(0xe6cfa0);
+const COLOR_TUNDRA = new THREE.Color(0x7d8a72);
+const COLOR_TAIGA = new THREE.Color(0x26543a);
+const COLOR_DESERT = new THREE.Color(0xd69f62);
+const COLOR_JUNGLE = new THREE.Color(0x1a7846);
+const COLOR_GRASSLAND = new THREE.Color(0x6da843);
+const COLOR_ROCK = new THREE.Color(BIOME_ROCK_HEX);
+const COLOR_SNOW = new THREE.Color(0xf2f6fb);
+const COLOR_POLAR_ICE = new THREE.Color(0xe4effb);
+const COLOR_POLAR_SEA_ICE = new THREE.Color(0xd4e8fb);
 
 // Pre-allocated scratch helpers (Zero GC per vertex/telemetry call)
 const _coldRow = new THREE.Color();
