@@ -608,7 +608,8 @@ export class PlanetTerrainManager {
               vec3 dayCloud = mix(underCol, topCol, smoothstep(0.46, 0.72, cN));
               dayCloud += vec3(0.95, 0.88, 0.74) * (sunRim * 0.34);
               dayCloud = mix(dayCloud, vec3(0.94, 0.62, 0.42), sunsetT * (0.42 + 0.50 * sunAlign));
-              vec3 nightCloud = mix(vec3(0.06, 0.09, 0.17), vec3(0.14, 0.19, 0.30), cCore);
+              // Noite: silhuetas mais escuras que o céu (sem brilho próprio).
+              vec3 nightCloud = skyCol * mix(0.40, 0.60, cCore);
               vec3 cloudCol = mix(nightCloud, dayCloud, dayT);
               skyCol = mix(skyCol, cloudCol, cMask);
             }
@@ -637,6 +638,7 @@ export class PlanetTerrainManager {
         uColorSunset: this.atmosphereMat.uniforms.uColorSunset,
         uSunDir: this.atmosphereMat.uniforms.uSunDir,
         uAtmoRadius: { value: initialParams.planetRadius + 80 },
+        uPlanetRadius: { value: initialParams.planetRadius },
         uTime: this.atmosphereMat.uniforms.uTime,
       },
       vertexShader: `
@@ -657,6 +659,7 @@ export class PlanetTerrainManager {
         uniform vec3 uColorSunset;
         uniform vec3 uSunDir;
         uniform float uAtmoRadius;
+        uniform float uPlanetRadius;
         uniform float uTime;
 
         float cHash3(vec3 p) {
@@ -697,26 +700,40 @@ export class PlanetTerrainManager {
           // Orbital blue Fresnel limb wrap
           vec3 hazeCol = mix(uColorZenith * 0.60, uColorInner, pow(1.0 - ndv, 1.8));
           hazeCol = mix(hazeCol, uColorSunset, terminator * 0.58);
-          vec3 outCol = hazeCol * (fresnel * mix(0.08, 0.85, dayMask));
+          vec3 limbCol = hazeCol * (fresnel * mix(0.08, 0.85, dayMask));
 
           // Layered orbital cloud bands with warm terminator rim lighting
           vec3 cp = normW * 3.2 + vec3(uTime * 0.012, 0.0, uTime * 0.005);
           float cBase = cNoise3(cp);
           float cWisp = cNoise3(cp * 2.35 + vec3(3.7, 8.2, 1.9));
           float cN = 0.62 * cBase + 0.38 * cWisp;
-          float cMask = smoothstep(0.48, 0.77, cN) * 0.50;
+          // As nuvens só cobrem o disco do planeta (raios que acertam o terreno);
+          // fora do disco (casca no espaço) elas não aparecem.
+          float limbNdv = sqrt(max(0.0, 1.0 - pow(uPlanetRadius / max(uAtmoRadius, 1.0), 2.0)));
+          float onDisc = smoothstep(limbNdv - 0.06, limbNdv + 0.10, ndv);
+          float cMask = smoothstep(0.48, 0.77, cN) * 0.78 * onDisc;
           float cLit = smoothstep(0.48, 0.74, cN);
           vec3 cloudDay = mix(vec3(0.68, 0.76, 0.86), vec3(0.95, 0.96, 0.99), cLit);
-          vec3 cloudCol = mix(vec3(0.09, 0.13, 0.22), cloudDay, dayMask);
+          // Noite: silhueta escura, sem brilho próprio (não clareia o lado noturno).
+          vec3 cloudNight = vec3(0.008, 0.012, 0.026) * mix(0.6, 1.0, cLit);
+          vec3 cloudCol = mix(cloudNight, cloudDay, dayMask);
           cloudCol = mix(cloudCol, uColorSunset, terminator * (0.40 + 0.28 * (1.0 - cLit)));
-          outCol += cloudCol * cMask;
 
-          gl_FragColor = vec4(outCol * fadeIn, 1.0);
+          // Saída pré-multiplicada: o halo do limbo soma luz; as nuvens cobrem o terreno atrás.
+          float cA = cMask * fadeIn;
+          gl_FragColor = vec4(limbCol * fadeIn + cloudCol * cA, cA);
         }
       `,
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      // Mistura pré-multiplicada: dst = src.rgb + dst * (1 - src.a). Halo soma, nuvens cobrem.
+      blending: THREE.CustomBlending,
+      blendEquation: THREE.AddEquation,
+      blendSrc: THREE.OneFactor,
+      blendDst: THREE.OneMinusSrcAlphaFactor,
+      blendEquationAlpha: THREE.AddEquation,
+      blendSrcAlpha: THREE.OneFactor,
+      blendDstAlpha: THREE.OneMinusSrcAlphaFactor,
       side: THREE.FrontSide,
     });
     this.atmosphereHazeMesh = new THREE.Mesh(this.atmosphereGeo, this.atmosphereHazeMat);
@@ -1881,6 +1898,7 @@ export class PlanetTerrainManager {
     this.atmosphereHazeMesh.scale.setScalar(atmoRadius);
     this.atmosphereMat.uniforms.uRadii.value.set(planetRadius, atmoRadius);
     this.atmosphereHazeMat.uniforms.uAtmoRadius.value = atmoRadius;
+    this.atmosphereHazeMat.uniforms.uPlanetRadius.value = planetRadius;
     const moonRadius = planetRadius * MOON_RADIUS_RATIO;
     this.moonMesh.scale.setScalar(moonRadius);
     this.moonMesh.position.set(planetRadius * 2.55, planetRadius * 0.45, 0);
