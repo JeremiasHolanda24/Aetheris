@@ -25,6 +25,10 @@ export { CUBE_FACES };
 
 const MOON_RADIUS_RATIO = 0.145;
 const MAX_PATCH_POOL = 112;
+// Altitude (m) de entrada no terreno orbital: ~1.05 x atmosfera, limitada a [154, 300].
+// 154 = valor anterior com a atmosfera padrão antiga (70 m x 2.2).
+const ORBITAL_SWITCH_ALT_MIN = 154;
+const ORBITAL_SWITCH_ALT_MAX = 300;
 const QUAD_SPLIT_FACTOR = 2.55;
 const QUAD_MERGE_FACTOR = 3.05;
 const _patchRGrid = new Float32Array(PATCH_SURFACE_VC);
@@ -1708,14 +1712,22 @@ export class PlanetTerrainManager {
     const camDist = cameraPos.length();
     const camAlt = camDist - this.params.planetRadius;
     const atmo = Math.max(1, this.params.atmosphereHeight);
+    // Troca para o terreno orbital (malha barata): antes 2.2 x atmosfera (154 m com
+    // 70 m). Desacoplada da altura da atmosfera para que uma atmosfera maior não
+    // mantenha os patches completos ativos por mais tempo (custo de desempenho).
+    const orbitalEnterAlt = Math.min(
+      ORBITAL_SWITCH_ALT_MAX,
+      Math.max(ORBITAL_SWITCH_ALT_MIN, atmo * 1.05),
+    );
+    const orbitalExitAlt = orbitalEnterAlt * 0.82;
 
     this.atmosphereHazeMesh.visible =
       this.atmosphereEnabled && camDist > this.currentAtmoRadius * 1.03;
 
     const prevOrbital = this.isOrbitalMode;
-    if (!this.isOrbitalMode && camAlt > atmo * 2.2) {
+    if (!this.isOrbitalMode && camAlt > orbitalEnterAlt) {
       this.isOrbitalMode = true;
-    } else if (this.isOrbitalMode && camAlt < atmo * 1.8) {
+    } else if (this.isOrbitalMode && camAlt < orbitalExitAlt) {
       this.isOrbitalMode = false;
     }
     if (prevOrbital !== this.isOrbitalMode) {

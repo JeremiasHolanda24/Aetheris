@@ -67,11 +67,18 @@ export interface ShipParams {
   invertPitch: boolean;
 }
 
+/** Altura padrão da atmosfera (m). Antes: 70 (LEGACY_ATMOSPHERE_HEIGHT). */
+export const DEFAULT_ATMOSPHERE_HEIGHT = 150;
+/** Valor padrão antigo; configurações salvas com ele migram para o novo padrão. */
+export const LEGACY_ATMOSPHERE_HEIGHT = 70;
+export const ATMOSPHERE_HEIGHT_MIN = 25;
+export const ATMOSPHERE_HEIGHT_MAX = 600;
+
 export interface PlanetParams {
   planetRadius: number;     // default 360
   maxHeight: number;        // default 14
   noiseScale: number;       // default 0.045
-  atmosphereHeight: number; // default 70
+  atmosphereHeight: number; // default DEFAULT_ATMOSPHERE_HEIGHT (150)
   seaLevel: number;         // default -0.15 (normalized -1..1)
   wireframe: boolean;
   showContours: boolean;
@@ -456,7 +463,7 @@ export const DEFAULT_CONFIG: SimulationConfig = {
     planetRadius: 360,
     maxHeight: 14,
     noiseScale: 0.045,
-    atmosphereHeight: 70,
+    atmosphereHeight: DEFAULT_ATMOSPHERE_HEIGHT,
     seaLevel: -0.15,
     wireframe: false,
     showContours: false,

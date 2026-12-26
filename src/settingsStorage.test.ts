@@ -5,6 +5,7 @@ import {
   loadInitialSettings,
   STORAGE_KEY,
 } from './settingsStorage';
+import { ATMOSPHERE_HEIGHT_MAX, DEFAULT_CONFIG } from './types/simulation';
 
 describe('settingsStorage.ts', () => {
   it('round-trips saved settings identically and removes legacy storage key', () => {
@@ -57,5 +58,34 @@ describe('settingsStorage.ts', () => {
     expect(fromInvalid.config).toEqual(createDefaultConfig(true));
     expect(fromInvalid.muted).toBe(false);
     expect(fromInvalid.autoQuality).toBe(true);
+  });
+
+  it('migrates the old default atmosphere height (70) to the new default and keeps custom values', () => {
+    const base = createDefaultConfig(false);
+
+    const legacy = { ...base, planet: { ...base.planet, atmosphereHeight: 70 } };
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ config: legacy, muted: false, autoQuality: true }),
+    );
+    expect(loadInitialSettings(false).config.planet.atmosphereHeight).toBe(
+      DEFAULT_CONFIG.planet.atmosphereHeight,
+    );
+
+    const custom = { ...base, planet: { ...base.planet, atmosphereHeight: 90 } };
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ config: custom, muted: false, autoQuality: true }),
+    );
+    expect(loadInitialSettings(false).config.planet.atmosphereHeight).toBe(90);
+
+    const huge = { ...base, planet: { ...base.planet, atmosphereHeight: 9999 } };
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ config: huge, muted: false, autoQuality: true }),
+    );
+    expect(loadInitialSettings(false).config.planet.atmosphereHeight).toBe(
+      ATMOSPHERE_HEIGHT_MAX,
+    );
   });
 });
