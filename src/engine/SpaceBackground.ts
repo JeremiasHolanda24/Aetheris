@@ -143,6 +143,9 @@ export class SpaceBackground {
           vTwinkle = 0.8 + 0.2 * sin(uTime * 1.6 + aPhase);
           vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mvPosition;
+          // Fundo infinito: fixa a profundidade no plano distante para que o
+          // planeta (mesmo mais longe que o raio das estrelas) as oculte.
+          gl_Position.z = gl_Position.w * 0.99999;
           gl_PointSize = clamp(aSize * uPixelRatio * (520.0 / max(-mvPosition.z, 120.0)), 1.2, 5.5);
         }
       `,
@@ -179,6 +182,12 @@ export class SpaceBackground {
       fog: false,
     });
 
+    this.nebulaMaterial.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <project_vertex>',
+        '#include <project_vertex>\n  gl_Position.z = gl_Position.w * 0.99999;',
+      );
+    };
     this.nebulaMesh = new THREE.Mesh(this.nebulaGeometry, this.nebulaMaterial);
     this.nebulaMesh.renderOrder = -1000;
     this.nebulaMesh.frustumCulled = false;

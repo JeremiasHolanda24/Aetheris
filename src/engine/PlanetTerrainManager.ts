@@ -711,8 +711,8 @@ export class PlanetTerrainManager {
           // fora do disco (casca no espaço) elas não aparecem.
           float limbNdv = sqrt(max(0.0, 1.0 - pow(uPlanetRadius / max(uAtmoRadius, 1.0), 2.0)));
           float onDisc = smoothstep(limbNdv - 0.06, limbNdv + 0.10, ndv);
-          float cMask = smoothstep(0.48, 0.77, cN) * 0.78 * onDisc;
-          float cLit = smoothstep(0.48, 0.74, cN);
+          float cMask = smoothstep(0.40, 0.68, cN) * 0.86 * onDisc;
+          float cLit = smoothstep(0.40, 0.66, cN);
           vec3 cloudDay = mix(vec3(0.68, 0.76, 0.86), vec3(0.95, 0.96, 0.99), cLit);
           // Noite: silhueta escura, sem brilho próprio (não clareia o lado noturno).
           vec3 cloudNight = vec3(0.008, 0.012, 0.026) * mix(0.6, 1.0, cLit);
