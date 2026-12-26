@@ -28,7 +28,12 @@ describe('settingsStorage.ts', () => {
     );
 
     const loaded = loadInitialSettings(true);
-    expect(loaded).toEqual({ config, muted: true, autoQuality: false });
+    expect(loaded).toEqual({
+      config,
+      muted: true,
+      autoQuality: false,
+      manualQuality: 1,
+    });
     expect(localStorage.getItem(LEGACY_STORAGE_KEY)).toBeNull();
   });
 
@@ -39,6 +44,7 @@ describe('settingsStorage.ts', () => {
       config: createDefaultConfig(false),
       muted: false,
       autoQuality: true,
+      manualQuality: 1,
     });
 
     localStorage.setItem(
@@ -87,5 +93,23 @@ describe('settingsStorage.ts', () => {
     expect(loadInitialSettings(false).config.planet.atmosphereHeight).toBe(
       ATMOSPHERE_HEIGHT_MAX,
     );
+  });
+
+  it('loads a valid manual quality level and rejects invalid ones', () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ muted: false, autoQuality: false, manualQuality: 3 }),
+    );
+    expect(loadInitialSettings(false).manualQuality).toBe(3);
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ muted: false, autoQuality: false, manualQuality: 9 }),
+    );
+    expect(loadInitialSettings(false).manualQuality).toBe(1);
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ muted: false, autoQuality: false, manualQuality: 1.5 }),
+    );
+    expect(loadInitialSettings(false).manualQuality).toBe(1);
   });
 });

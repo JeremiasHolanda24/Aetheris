@@ -6,6 +6,7 @@ import {
   CharacterCameraMode,
   DEFAULT_CONFIG,
   LEGACY_ATMOSPHERE_HEIGHT,
+  QualityLevel,
   SimulationConfig,
 } from './types/simulation';
 
@@ -16,6 +17,8 @@ export interface LoadedSettings {
   config: SimulationConfig;
   muted: boolean;
   autoQuality: boolean;
+  /** Nível escolhido pelo jogador quando a qualidade automática está desligada. */
+  manualQuality: QualityLevel;
 }
 
 export function detectTouchDevice(): boolean {
@@ -169,5 +172,13 @@ export function loadInitialSettings(isTouch: boolean): LoadedSettings {
     muted: stored && typeof stored.muted === 'boolean' ? stored.muted : false,
     autoQuality:
       stored && typeof stored.autoQuality === 'boolean' ? stored.autoQuality : true,
+    manualQuality:
+      stored &&
+      typeof stored.manualQuality === 'number' &&
+      Number.isInteger(stored.manualQuality) &&
+      stored.manualQuality >= 0 &&
+      stored.manualQuality <= 3
+        ? (stored.manualQuality as QualityLevel)
+        : 1,
   };
 }

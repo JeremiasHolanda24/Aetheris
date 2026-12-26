@@ -96,6 +96,7 @@ export const StartScreen: React.FC<StartScreenProps> = React.memo(
     return (
       <section
         aria-label="Tela inicial"
+        data-ui-sound
         className={`fixed inset-0 z-20 flex flex-col justify-between overflow-y-auto px-5 py-4 sm:px-10 sm:py-8 lg:px-16 lg:py-10 transition-opacity duration-200 motion-reduce:transition-none ${
           dockOpen ? 'opacity-30 pointer-events-none' : 'opacity-100'
         }`}

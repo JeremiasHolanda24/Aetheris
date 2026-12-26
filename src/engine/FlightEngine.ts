@@ -135,6 +135,12 @@ import {
 } from './SpaceStationManager';
 import { DRONE_REWARD_CREDITS, ThreatManager } from './ThreatManager';
 import { WeaponsSystem } from './WeaponsSystem';
+import {
+  DUST_COLOR_DEFAULT,
+  DUST_COLOR_STATION,
+  DustFx,
+} from './DustFx';
+import { BiomeSample, sampleBiome } from './biomes';
 
 export type {
   FlightEngineCallbacks,
@@ -144,6 +150,12 @@ export type {
 };
 
 // Pre-allocated math helpers outside render loop (Zero GC)
+const _fxNormal = new THREE.Vector3();
+const _fxGround = new THREE.Vector3();
+const _fxUp = new THREE.Vector3();
+const _fxRight = new THREE.Vector3();
+const _fxFwd = new THREE.Vector3();
+const _fxPos = new THREE.Vector3();
 const _localUp = new THREE.Vector3();
 const _snapCamPos = new THREE.Vector3();
 const _snapLookAt = new THREE.Vector3();
@@ -190,6 +202,12 @@ export class FlightEngine {
 
   // Extracted engine subsystems
   private soundEngine = new SoundEngine();
+  private dustFx = new DustFx();
+  private readonly dustColor = new THREE.Color();
+  private readonly dustBiome: BiomeSample = { biome: 'ocean', T: 0.5, M: 0.5 };
+  private kickAccum = 0;
+  private smokeAccum = 0;
+  private sparkAccum = 0;
   private qualityScaler: QualityScaler;
   private inputController: InputController;
   private cameraRig: CameraRig;
@@ -659,10 +677,15 @@ export class FlightEngine {
       lowSpec,
     );
     this.scene.add(this.planetManager.root);
+    this.scene.add(this.dustFx.root);
 
     this.shipModel = createShipModel(lowSpec);
     this.physics = new FlightPhysics(this.scene, this.shipModel);
     this.character = new CharacterController(this.scene, lowSpec);
+    this.character.onFootstep = (surface, sprinting) =>
+      this.soundEngine.playFootstep(surface, sprinting);
+    this.character.onFootLanding = (surface, intensity) =>
+      this.soundEngine.playFootLanding(surface, intensity);
     this.character.root.userData.perfTag = 'nave';
     this.beaconController = new BeaconController(this.scene, lowSpec);
     this.beaconController.model.group.userData.perfTag = 'alvo';
@@ -781,8 +804,15 @@ export class FlightEngine {
     }
 
     this.landingHooks = {
-      spawnDust: (pos, normal, count) =>
-        this.weaponsSystem.spawnDust(pos, normal, count),
+      spawnDust: (pos, normal, count) => {
+        // Poeira de pouso: anel colorido pelo tipo de solo (count ~10..14 = intensidade).
+        this.dustFx.spawnLandingRing(
+          pos,
+          normal,
+          this.dustColorAt(pos),
+          Math.min(1, count / 14),
+        );
+      },
       onTouchdown: () => this.soundEngine.playTouchdown(),
       onGear: (extending) => this.soundEngine.playGear(extending),
     };
@@ -878,6 +908,7 @@ export class FlightEngine {
       },
       handleHullFailure: () => this.handleHullFailureFlow(),
       resetWorldForNewGame: () => {
+        this.dustFx.clear();
         this.reserveToastShown = false;
         this.collectTimer = 0;
         this.collectTargetKind = 'none';
@@ -1095,12 +1126,25 @@ export class FlightEngine {
     this.soundEngine.setMuted(muted);
   }
 
+  public playUiSound(
+    kind: 'click' | 'tab' | 'toggleOn' | 'toggleOff' | 'open' | 'close' | 'deny',
+  ): void {
+    this.soundEngine.playUi(kind);
+  }
+
   public playThrusterTest(kind: 'ship' | 'jetpack'): void {
     this.soundEngine.playThrusterTest(kind === 'jetpack');
   }
 
   public setAutoQuality(enabled: boolean): void {
     this.qualityScaler.setEnabled(enabled);
+  }
+
+  /** Qualidade fixa escolhida pelo jogador (só vale com a automática desligada). */
+  public setManualQuality(level: QualityLevel): void {
+    if (this.qualityScaler.isEnabled()) return;
+    if (this.qualityScaler.getLevel() === level) return;
+    this.qualityScaler.forceLevel(level);
   }
 
   public setSliderDragging(dragging: boolean): void {
@@ -2031,6 +2075,7 @@ export class FlightEngine {
       this.renderer.shadowMap.needsUpdate = true;
     }
     this.particleRatio = preset.particleRatio;
+    this.dustFx.countRatio = preset.particleRatio;
     this.floraDensityRatio = preset.floraDensityRatio;
     this.floraViewRatio = preset.floraViewRatio;
     this.planetManager.setGrassDetail(
@@ -2959,6 +3004,7 @@ export class FlightEngine {
         : this.physics.shipRoot.position;
 
     this.updateAudioAndParticles(dt, elapsed, focusPos, isCharMode, measureDebug);
+    this.updateShipFx(dt);
     this.updateWorldSystems(dt, elapsed, focusPos, isCharMode, measureDebug);
     this.updateLightingAndCamera(dt, elapsed, focusPos, measureDebug);
     this.updateFirstPersonScanner(dt, elapsed, isCharMode);
@@ -3208,6 +3254,7 @@ export class FlightEngine {
       if (physOut.impactDamage > 0) {
         this.cameraRig.triggerImpactShake(physOut.impactSeverity);
         this.soundEngine.playImpact(physOut.impactSeverity);
+        this.spawnImpactFx();
         const dmgRes = this.playerState.applyHullDamage(physOut.impactDamage);
         if (dmgRes.failed) {
           this.handleHullFailureFlow();
@@ -3545,6 +3592,7 @@ export class FlightEngine {
     this.soundEngine.updateAtmosphereEntry(
       this.titleScreenActive ? 0 : this.physics.reentryIntensity,
     );
+    this.updateAmbienceSound(focusPos);
     if (this.titleScreenActive) {
       this.soundEngine.updateThrusters(0, false, false);
     } else if (isCharMode) {
@@ -3580,6 +3628,130 @@ export class FlightEngine {
       wreckSmoke: _wreckSmokeSources,
     });
     if (measureDebug) this.frameTParticles += performance.now() - tMark;
+  }
+
+  /** Cor da poeira conforme o solo (bioma do planeta ou deck da estação). */
+  private dustColorAt(pos: THREE.Vector3): THREE.Color {
+    if (this.stationManager.isNearStation(pos, 30)) {
+      return this.dustColor.copy(DUST_COLOR_STATION);
+    }
+    const planet = this.config.planet;
+    const r = pos.length();
+    if (r < 0.001 || Math.abs(r - planet.planetRadius) > planet.maxHeight + 60) {
+      return this.dustColor.copy(DUST_COLOR_DEFAULT);
+    }
+    sampleBiome(
+      pos.x / r,
+      pos.y / r,
+      pos.z / r,
+      (r - planet.planetRadius) / Math.max(planet.maxHeight, 0.001),
+      planet.seaLevel,
+      this.dustBiome,
+    );
+    switch (this.dustBiome.biome) {
+      case 'ice':
+        return this.dustColor.set(0xeaf3ff);
+      case 'desert':
+      case 'beach':
+        return this.dustColor.set(0xdcc08e);
+      case 'forest':
+      case 'grassland':
+      case 'taiga':
+        return this.dustColor.set(0x887f5a);
+      case 'mountain':
+      case 'tundra':
+        return this.dustColor.set(0x9aa0a6);
+      default:
+        return this.dustColor.copy(DUST_COLOR_DEFAULT);
+    }
+  }
+
+  /** Poeira dos propulsores, fumaça e faíscas do casco danificado. */
+  private updateShipFx(dt: number): void {
+    this.dustFx.update(dt);
+    if (this.titleScreenActive || this.descentBenchmarkActive) return;
+    const phys = this.physics;
+    const shipPos = phys.shipRoot.position;
+
+    // Poeira levantada pelos propulsores perto do chão (planeta)
+    if (
+      this.playerMode === 'ship' &&
+      this.isThrusting &&
+      phys.landing.state === 'flying' &&
+      phys.shipAltitude < 18 &&
+      phys.shipAltitude > 1 &&
+      !this.stationManager.isNearStation(shipPos, 60)
+    ) {
+      this.kickAccum += dt;
+      if (this.kickAccum >= 0.07) {
+        this.kickAccum = 0;
+        _fxNormal.copy(shipPos).normalize();
+        _fxGround.copy(shipPos).addScaledVector(_fxNormal, -phys.shipAltitude);
+        this.dustFx.spawnThrusterKick(
+          _fxGround,
+          _fxNormal,
+          this.dustColorAt(_fxGround),
+          1 - phys.shipAltitude / 18,
+        );
+      }
+    } else {
+      this.kickAccum = 0;
+    }
+
+    // Dano visível: fumaça (casco < 60%) e faíscas (casco < 30%)
+    const hull = this.playerState.hull;
+    if (hull < 60) {
+      const severity = Math.min(1, (60 - hull) / 50);
+      this.smokeAccum += dt;
+      const interval = 0.32 - severity * 0.24;
+      if (this.smokeAccum >= interval) {
+        this.smokeAccum = 0;
+        _fxUp.set(0, 1, 0).applyQuaternion(phys.shipQuat);
+        _fxRight.set(1, 0, 0).applyQuaternion(phys.shipQuat);
+        _fxFwd.set(0, 0, -1).applyQuaternion(phys.shipQuat);
+        _fxPos
+          .copy(shipPos)
+          .addScaledVector(_fxUp, 0.5)
+          .addScaledVector(_fxRight, (Math.random() - 0.5) * 1.2)
+          .addScaledVector(_fxFwd, -0.2 - Math.random() * 0.5);
+        this.dustFx.spawnSmoke(_fxPos, _fxUp, severity);
+      }
+      if (hull < 30) {
+        this.sparkAccum += dt;
+        if (this.sparkAccum >= 1.4 - severity * 0.7) {
+          this.sparkAccum = -Math.random() * 0.6;
+          _fxRight.set(1, 0, 0).applyQuaternion(phys.shipQuat);
+          _fxPos
+            .copy(shipPos)
+            .addScaledVector(_fxRight, (Math.random() - 0.5) * 1.6);
+          this.dustFx.spawnSparks(_fxPos, 5);
+        }
+      }
+    }
+  }
+
+  /** Faíscas e estilhaços num impacto no casco. */
+  private spawnImpactFx(): void {
+    this.dustFx.spawnSparks(this.physics.shipRoot.position, 10);
+  }
+
+  /** Vento do planeta (some com a altitude) e zumbido da estação. */
+  private updateAmbienceSound(focusPos: THREE.Vector3): void {
+    if (this.titleScreenActive) {
+      this.soundEngine.updateAmbience(0, 0);
+      return;
+    }
+    const inStation = this.stationManager.isInsideGravityZone(focusPos);
+    const nearStation = inStation || this.stationManager.isNearStation(focusPos, 60);
+    const planet = this.config.planet;
+    const alt = focusPos.length() - planet.planetRadius;
+    const atmo = Math.max(10, planet.atmosphereHeight);
+    let wind = 0;
+    if (!nearStation && alt > -30 && alt < atmo) {
+      wind = Math.pow(Math.max(0, Math.min(1, 1 - alt / atmo)), 0.8);
+      if (this.playerMode === 'ship') wind *= 0.5;
+    }
+    this.soundEngine.updateAmbience(wind, inStation ? 1 : nearStation ? 0.35 : 0);
   }
 
   private updateWorldSystems(
@@ -3756,6 +3928,7 @@ export class FlightEngine {
     }
     this.cameraRig.triggerImpactShake(0.45);
     this.soundEngine.playImpact(0.5);
+    this.spawnImpactFx();
     const dmgRes = this.playerState.applyHullDamage(damage);
     if (dmgRes.failed) {
       this.handleHullFailureFlow();
@@ -4070,6 +4243,7 @@ export class FlightEngine {
     }
     this.inputController.dispose();
     this.weaponsSystem.dispose();
+    this.dustFx.dispose();
     this.threatManager.dispose();
     this.particleSystem.dispose();
     this.stationManager.dispose();
