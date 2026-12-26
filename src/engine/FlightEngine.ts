@@ -3735,23 +3735,15 @@ export class FlightEngine {
     this.dustFx.spawnSparks(this.physics.shipRoot.position, 10);
   }
 
-  /** Vento do planeta (some com a altitude) e zumbido da estação. */
+  /** Zumbido da estação. */
   private updateAmbienceSound(focusPos: THREE.Vector3): void {
     if (this.titleScreenActive) {
-      this.soundEngine.updateAmbience(0, 0);
+      this.soundEngine.updateAmbience(0);
       return;
     }
     const inStation = this.stationManager.isInsideGravityZone(focusPos);
     const nearStation = inStation || this.stationManager.isNearStation(focusPos, 60);
-    const planet = this.config.planet;
-    const alt = focusPos.length() - planet.planetRadius;
-    const atmo = Math.max(10, planet.atmosphereHeight);
-    let wind = 0;
-    if (!nearStation && alt > -30 && alt < atmo) {
-      wind = Math.pow(Math.max(0, Math.min(1, 1 - alt / atmo)), 0.8);
-      if (this.playerMode === 'ship') wind *= 0.5;
-    }
-    this.soundEngine.updateAmbience(wind, inStation ? 1 : nearStation ? 0.35 : 0);
+    this.soundEngine.updateAmbience(inStation ? 1 : nearStation ? 0.35 : 0);
   }
 
   private updateWorldSystems(
