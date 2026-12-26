@@ -676,6 +676,82 @@ export class SoundEngine {
     }
   }
 
+  /** Escotilha da nave: sai (entering=false) ou entra (entering=true) o personagem. */
+  public playShipHatch(entering: boolean): void {
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const out = this.compressor;
+    const tone = (
+      type: OscillatorType,
+      f0: number,
+      f1: number,
+      start: number,
+      dur: number,
+      peak: number,
+      lp: number,
+    ): void => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(f0, start);
+      osc.frequency.exponentialRampToValueAtTime(f1, start + dur);
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = lp;
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.0001, start);
+      gain.gain.linearRampToValueAtTime(peak, start + 0.03);
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+      osc.connect(filter);
+      filter.connect(gain);
+      gain.connect(out);
+      osc.onended = () => {
+        osc.disconnect();
+        filter.disconnect();
+        gain.disconnect();
+      };
+      osc.start(start);
+      osc.stop(start + dur + 0.02);
+    };
+    // Pressurização: chiado de ar filtrado
+    const hissDur = 0.45;
+    const buf = ctx.createBuffer(1, Math.ceil(ctx.sampleRate * hissDur), ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 0.8;
+    bp.frequency.setValueAtTime(entering ? 1200 : 3200, now);
+    bp.frequency.exponentialRampToValueAtTime(entering ? 3200 : 1200, now + hissDur);
+    const ng = ctx.createGain();
+    ng.gain.setValueAtTime(0.0001, now);
+    ng.gain.linearRampToValueAtTime(0.16, now + 0.06);
+    ng.gain.exponentialRampToValueAtTime(0.0001, now + hissDur);
+    noise.connect(bp);
+    bp.connect(ng);
+    ng.connect(out);
+    noise.onended = () => {
+      noise.disconnect();
+      bp.disconnect();
+      ng.disconnect();
+    };
+    noise.start(now);
+    // Motor da escotilha + trava metálica
+    tone('triangle', entering ? 110 : 190, entering ? 190 : 100, now, 0.38, 0.1, 500);
+    tone('square', entering ? 520 : 760, entering ? 300 : 420, now + 0.4, 0.09, 0.05, 1800);
+  }
+
   public playStationDoor(opening: boolean): void {
     if (
       this.disposed ||
