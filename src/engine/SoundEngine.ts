@@ -75,13 +75,8 @@ export class SoundEngine {
   private sfxNoiseBuffer: AudioBuffer | null = null;
   private footstepSide = 1;
   private lastFootstepAt = 0;
-  private windSource: AudioBufferSourceNode | null = null;
-  private windGain: GainNode | null = null;
-  private windFilter: BiquadFilterNode | null = null;
-  private windLfo: OscillatorNode | null = null;
   private stationHumOscs: OscillatorNode[] = [];
   private stationHumGain: GainNode | null = null;
-  private ambienceWind = 0;
   private ambienceStation = 0;
   private reentryBus: GainNode | null = null;
   private activeTestKind: 'ship' | 'jetpack' | null = null;
@@ -973,34 +968,6 @@ export class SoundEngine {
   private ensureAmbience(): void {
     const ctx = this.ctx;
     if (!ctx || !this.compressor) return;
-    if (!this.windSource) {
-      const src = ctx.createBufferSource();
-      src.buffer = this.getSfxNoise(ctx);
-      src.loop = true;
-      const filter = ctx.createBiquadFilter();
-      filter.type = 'bandpass';
-      filter.frequency.value = 520;
-      filter.Q.value = 0.55;
-      const gain = ctx.createGain();
-      gain.gain.value = 0;
-      // Rajadas lentas modulando o filtro
-      const lfo = ctx.createOscillator();
-      lfo.type = 'sine';
-      lfo.frequency.value = 0.11;
-      const lfoDepth = ctx.createGain();
-      lfoDepth.gain.value = 260;
-      lfo.connect(lfoDepth);
-      lfoDepth.connect(filter.frequency);
-      src.connect(filter);
-      filter.connect(gain);
-      gain.connect(this.compressor);
-      src.start();
-      lfo.start();
-      this.windSource = src;
-      this.windFilter = filter;
-      this.windGain = gain;
-      this.windLfo = lfo;
-    }
     if (!this.stationHumGain) {
       const gain = ctx.createGain();
       gain.gain.value = 0;
@@ -1027,21 +994,15 @@ export class SoundEngine {
     }
   }
 
-  /** wind e station em 0..1: densidade da atmosfera e proximidade/interior da estação. */
-  public updateAmbience(wind: number, station: number): void {
+  /** station em 0..1: proximidade/interior da estação (zumbido). */
+  public updateAmbience(station: number): void {
     if (this.disposed || !this.ctx) return;
-    const w = Math.min(1, Math.max(0, wind));
     const st = Math.min(1, Math.max(0, station));
-    if (w < 0.01 && st < 0.01 && this.ambienceWind < 0.01 && this.ambienceStation < 0.01) {
-      return;
-    }
-    this.ambienceWind = w;
+    if (st < 0.01 && this.ambienceStation < 0.01) return;
     this.ambienceStation = st;
     this.ensureAmbience();
     const now = this.ctx.currentTime;
     const on = !this.muted && !this.paused;
-    this.windGain?.gain.setTargetAtTime(on ? w * 0.13 : 0, now, 0.6);
-    this.windFilter?.frequency.setTargetAtTime(380 + w * 520, now, 0.8);
     this.stationHumGain?.gain.setTargetAtTime(on ? st * 0.06 : 0, now, 0.5);
   }
 
@@ -1547,20 +1508,6 @@ export class SoundEngine {
     this.stationHumOscs = [];
     this.stationHumGain?.disconnect();
     this.stationHumGain = null;
-    try {
-      this.windSource?.stop();
-      this.windLfo?.stop();
-    } catch {
-      // already stopped
-    }
-    this.windSource?.disconnect();
-    this.windLfo?.disconnect();
-    this.windFilter?.disconnect();
-    this.windGain?.disconnect();
-    this.windSource = null;
-    this.windLfo = null;
-    this.windFilter = null;
-    this.windGain = null;
     if (this.duckGain) {
       this.duckGain.disconnect();
       this.duckGain = null;
