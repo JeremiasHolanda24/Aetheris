@@ -8,6 +8,7 @@ import {
   LandingBody,
   sampleDominantGravitySurface,
 } from './GravitySurface';
+import type { FootstepSurface } from './SoundEngine';
 import { PlanetTerrainManager } from './PlanetTerrainManager';
 import { BiomeSample, sampleBiome } from './biomes';
 import { ShipColliderBox } from './proceduralModels';
@@ -497,6 +498,11 @@ export class CharacterController {
   private puffStepAccum = 0;
   private puffStepSide = 1;
   private puffJetAccum = 0;
+  private stepSoundAccum = 0;
+
+  /** Ganchos de áudio (definidos pelo FlightEngine). */
+  public onFootstep: ((surface: FootstepSurface, sprinting: boolean) => void) | null = null;
+  public onFootLanding: ((surface: FootstepSurface, intensity: number) => void) | null = null;
 
   constructor(scene: THREE.Scene, isMobileOrSoftware: boolean) {
     this.scene = scene;
@@ -599,6 +605,59 @@ export class CharacterController {
     this.puffMesh.setColorAt(i, color);
     if (this.puffMesh.instanceColor) {
       this.puffMesh.instanceColor.needsUpdate = true;
+    }
+  }
+
+  /** Tipo de piso sob o personagem, para escolher o som dos passos. */
+  private classifyFootSurface(planet: PlanetParams): FootstepSurface {
+    if (this.activeBody === 'station') return 'metal';
+    if (this.activeBody === 'moon') return 'sand';
+    const px = this.root.position.x;
+    const py = this.root.position.y;
+    const pz = this.root.position.z;
+    const r = Math.hypot(px, py, pz);
+    if (r <= 0.001) return 'dirt';
+    const rawNorm = (r - planet.planetRadius) / Math.max(planet.maxHeight, 0.001);
+    sampleBiome(px / r, py / r, pz / r, rawNorm, planet.seaLevel, _puffBiomeSample);
+    switch (_puffBiomeSample.biome) {
+      case 'ice':
+        return 'snow';
+      case 'desert':
+      case 'beach':
+      case 'ocean':
+        return 'sand';
+      case 'forest':
+      case 'grassland':
+      case 'taiga':
+        return 'grass';
+      case 'mountain':
+      case 'tundra':
+        return 'stone';
+      default:
+        return 'dirt';
+    }
+  }
+
+  private updateFootstepSound(dt: number, wasGrounded: boolean, planet: PlanetParams): void {
+    if (this.forceHidden || (!this.onFootstep && !this.onFootLanding)) return;
+    if (!wasGrounded && this.grounded && this.prevAirTime >= 0.22) {
+      this.stepSoundAccum = 0;
+      this.onFootLanding?.(
+        this.classifyFootSurface(planet),
+        Math.min(1, this.prevAirTime / 1.6),
+      );
+      return;
+    }
+    if (this.grounded && this.speed > 1.8) {
+      const sprinting = this.speed > 6.5;
+      this.stepSoundAccum += dt;
+      if (this.stepSoundAccum >= (sprinting ? 0.22 : 0.36)) {
+        this.stepSoundAccum = 0;
+        this.onFootstep?.(this.classifyFootSurface(planet), sprinting);
+      }
+    } else {
+      // Primeiro passo sai rápido ao começar a andar
+      this.stepSoundAccum = this.grounded ? 0.18 : 0;
     }
   }
 
@@ -1323,6 +1382,7 @@ export class CharacterController {
     ap.landingImpact = 0;
     this.model.animate(dt, elapsed, ap);
 
+    this.updateFootstepSound(dt, wasGrounded, params.planet);
     this.updatePuffs(dt, wasGrounded, thrustStrength, cameraMode, params.planet);
   }
 

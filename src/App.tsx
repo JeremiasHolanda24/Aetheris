@@ -50,6 +50,7 @@ import {
   DescentBenchmarkRun,
   DiagnosticFlags,
   HudToastMessage,
+  QualityLevel,
   SimulationConfig,
   StationColliderAuditReport,
   StationLightLeakReport,
@@ -210,6 +211,9 @@ export default function App() {
   const [scannerMode, setScannerMode] = useState<'scan' | 'mine'>('scan');
   const [isMuted, setIsMuted] = useState(initialSettings.muted);
   const [autoQuality, setAutoQuality] = useState(initialSettings.autoQuality);
+  const [manualQuality, setManualQuality] = useState<QualityLevel>(
+    initialSettings.manualQuality,
+  );
   const [diagnostics, setDiagnostics] =
     useState<DiagnosticFlags>(DEFAULT_DIAGNOSTICS);
   const [benchmarkProgress, setBenchmarkProgress] =
@@ -485,6 +489,7 @@ export default function App() {
 
     engine.setMuted(initialSettings.muted);
     engine.setAutoQuality(initialSettings.autoQuality);
+    engine.setManualQuality(initialSettings.manualQuality);
     engine.setDebugEnabled(isDebugEnabled());
     engineRef.current = engine;
 
@@ -506,7 +511,8 @@ export default function App() {
 
   useEffect(() => {
     engineRef.current?.setAutoQuality(autoQuality);
-  }, [autoQuality]);
+    if (!autoQuality) engineRef.current?.setManualQuality(manualQuality);
+  }, [autoQuality, manualQuality]);
 
   useEffect(() => {
     engineRef.current?.setDiagnostics(diagnostics);
@@ -519,6 +525,48 @@ export default function App() {
   useEffect(() => {
     engineRef.current?.setSettingsPanelOpen(dockOpen);
   }, [dockOpen]);
+
+  // Sons de interface: cliques em menus, loja, mochila e tela inicial.
+  useEffect(() => {
+    const onClick = (ev: MouseEvent): void => {
+      const target = ev.target;
+      if (!(target instanceof Element)) return;
+      if (!target.closest('.hud-modal-backdrop, [role="dialog"], [data-ui-sound]')) {
+        return;
+      }
+      const el = target.closest(
+        'button, [role="tab"], [role="switch"], input[type="checkbox"], a[href]',
+      );
+      if (!el || el.hasAttribute('disabled') || el.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
+      const engine = engineRef.current;
+      if (!engine) return;
+      if (el.getAttribute('role') === 'tab') {
+        engine.playUiSound('tab');
+      } else if (el.getAttribute('role') === 'switch') {
+        // aria-checked ainda guarda o valor anterior neste ponto
+        engine.playUiSound(
+          el.getAttribute('aria-checked') === 'true' ? 'toggleOff' : 'toggleOn',
+        );
+      } else {
+        engine.playUiSound('click');
+      }
+    };
+    document.addEventListener('click', onClick, true);
+    return () => document.removeEventListener('click', onClick, true);
+  }, []);
+
+  const prevUiOpenRef = useRef<{ store: boolean; dock: boolean } | null>(null);
+  useEffect(() => {
+    const prev = prevUiOpenRef.current;
+    prevUiOpenRef.current = { store: storeOpen, dock: dockOpen };
+    if (!prev) return;
+    if (!prev.store && storeOpen) engineRef.current?.playUiSound('open');
+    else if (prev.store && !storeOpen) engineRef.current?.playUiSound('close');
+    else if (!prev.dock && dockOpen && !titleScreenOpen) engineRef.current?.playUiSound('open');
+    else if (prev.dock && !dockOpen && !titleScreenOpen) engineRef.current?.playUiSound('close');
+  }, [storeOpen, dockOpen, titleScreenOpen]);
 
   useEffect(() => {
     engineRef.current?.setSimulationPaused(
@@ -535,14 +583,14 @@ export default function App() {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(
           STORAGE_KEY,
-          JSON.stringify({ config, muted: isMuted, autoQuality }),
+          JSON.stringify({ config, muted: isMuted, autoQuality, manualQuality }),
         );
         setLastSavedAt(formatSaveClock());
       }
     } catch {
       // Ignore storage quota or private browsing errors
     }
-  }, [config, isMuted, autoQuality, formatSaveClock]);
+  }, [config, isMuted, autoQuality, manualQuality, formatSaveClock]);
 
   const handleSaveNow = useCallback(() => {
     persistSettingsNow();
@@ -578,7 +626,7 @@ export default function App() {
         saveTimerRef.current = null;
       }
     };
-  }, [config, isMuted, autoQuality, persistSettingsNow]);
+  }, [config, isMuted, autoQuality, manualQuality, persistSettingsNow]);
 
   const handleToggleTargetLock = useCallback(() => {
     engineRef.current?.setTargetLocked(!targetLockedRef.current);
@@ -1197,6 +1245,7 @@ export default function App() {
         dockOpen={dockOpen && !benchmarkActive && !storeOpen}
         activeSliderId={activeSliderId}
         autoQuality={autoQuality}
+        manualQuality={manualQuality}
         qualityLevel={telemetry.qualityLevel}
         isTouchDevice={isTouchDevice}
         isFullscreen={isFullscreen}
@@ -1216,6 +1265,7 @@ export default function App() {
         benchmarkActive={benchmarkActive}
         onActiveSliderChange={setActiveSliderId}
         onToggleAutoQuality={handleToggleAutoQuality}
+        onSelectQuality={setManualQuality}
         onToggleDiagnostic={handleToggleDiagnostic}
         onToggleFullscreen={handleToggleFullscreen}
         onToggleMute={handleToggleMute}

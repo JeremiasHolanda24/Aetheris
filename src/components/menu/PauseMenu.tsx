@@ -50,6 +50,7 @@ export interface PauseMenuProps {
   dockOpen: boolean;
   activeSliderId: string | null;
   autoQuality: boolean;
+  manualQuality: QualityLevel;
   qualityLevel: QualityLevel;
   isTouchDevice?: boolean;
   isFullscreen?: boolean;
@@ -69,6 +70,7 @@ export interface PauseMenuProps {
   benchmarkActive: boolean;
   onActiveSliderChange: (id: string | null) => void;
   onToggleAutoQuality: () => void;
+  onSelectQuality: (level: QualityLevel) => void;
   onToggleDiagnostic: (key: keyof DiagnosticFlags) => void;
   onToggleFullscreen?: () => void;
   onToggleMute?: () => void;
@@ -108,6 +110,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
     dockOpen,
     activeSliderId,
     autoQuality,
+    manualQuality,
     qualityLevel,
     isTouchDevice = false,
     isFullscreen = false,
@@ -127,6 +130,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
     benchmarkActive,
     onActiveSliderChange,
     onToggleAutoQuality,
+    onSelectQuality,
     onToggleDiagnostic,
     onToggleFullscreen,
     onToggleMute,
@@ -277,12 +281,14 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
                 <GraphicsTab
                   config={config}
                   autoQuality={autoQuality}
+                  manualQuality={manualQuality}
                   qualityLevel={qualityLevel}
                   isTouchDevice={isTouchDevice}
                   activeSliderId={activeSliderId}
                   isDraggingAny={isDraggingAny}
                   onActiveSliderChange={onActiveSliderChange}
                   onToggleAutoQuality={onToggleAutoQuality}
+                  onSelectQuality={onSelectQuality}
                   onUpdateConfig={onUpdateConfig}
                 />
               )}

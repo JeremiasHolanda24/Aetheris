@@ -10,27 +10,38 @@ import {
 import { SliderRow } from './SliderRow';
 import { ToggleRow } from './ToggleRow';
 
+const QUALITY_OPTIONS: ReadonlyArray<{ level: QualityLevel; label: string }> = [
+  { level: 0, label: 'Máxima' },
+  { level: 1, label: 'Alta' },
+  { level: 2, label: 'Média' },
+  { level: 3, label: 'Mínima' },
+];
+
 interface GraphicsTabProps {
   config: SimulationConfig;
   autoQuality: boolean;
+  manualQuality: QualityLevel;
   qualityLevel: QualityLevel;
   isTouchDevice: boolean;
   activeSliderId: string | null;
   isDraggingAny: boolean;
   onActiveSliderChange: (id: string | null) => void;
   onToggleAutoQuality: () => void;
+  onSelectQuality: (level: QualityLevel) => void;
   onUpdateConfig: (updater: (prev: SimulationConfig) => SimulationConfig) => void;
 }
 
 export const GraphicsTab: React.FC<GraphicsTabProps> = ({
   config,
   autoQuality,
+  manualQuality,
   qualityLevel,
   isTouchDevice,
   activeSliderId,
   isDraggingAny,
   onActiveSliderChange,
   onToggleAutoQuality,
+  onSelectQuality,
   onUpdateConfig,
 }) => {
   const handleResetGraphics = () => {
@@ -69,6 +80,36 @@ export const GraphicsTab: React.FC<GraphicsTabProps> = ({
           accent="green"
           onToggle={onToggleAutoQuality}
         />
+        {!autoQuality && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[11px] text-slate-300">
+              Qualidade fixa (não muda sozinha)
+            </span>
+            <div className="grid grid-cols-4 gap-1.5">
+              {QUALITY_OPTIONS.map((opt) => {
+                const selected = manualQuality === opt.level;
+                return (
+                  <button
+                    key={opt.level}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => onSelectQuality(opt.level)}
+                    className={`rounded border px-1 py-2 text-[11px] font-semibold transition-colors ${
+                      selected
+                        ? 'border-[var(--hud-cyan-bright)] bg-[var(--hud-cyan-bright)]/15 text-[var(--hud-cyan-bright)]'
+                        : 'border-[var(--hud-border-subtle)] text-slate-300 hover:border-[var(--hud-cyan-bright)]/60'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-[10px] text-slate-400">
+              Máxima = melhor visual; Mínima = mais FPS (menos resolução, flora e estrelas).
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Planet & Flora */}

@@ -44,6 +44,8 @@ const THRUSTER_TEST_DURATION_SEC = 3;
  * Low-latency Web Audio engine for Starfighter laser cannon bursts
  * and continuous planetary atmosphere re-entry soundscapes.
  */
+export type FootstepSurface = 'grass' | 'sand' | 'snow' | 'stone' | 'metal' | 'dirt';
+
 export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
@@ -69,6 +71,18 @@ export class SoundEngine {
   private thrusterPostGain: GainNode | null = null;
   /** Abaixa os demais sons enquanto a reentrada toca (ela tem prioridade). */
   private duckGain: GainNode | null = null;
+  private uiHolds = 0;
+  private sfxNoiseBuffer: AudioBuffer | null = null;
+  private footstepSide = 1;
+  private lastFootstepAt = 0;
+  private windSource: AudioBufferSourceNode | null = null;
+  private windGain: GainNode | null = null;
+  private windFilter: BiquadFilterNode | null = null;
+  private windLfo: OscillatorNode | null = null;
+  private stationHumOscs: OscillatorNode[] = [];
+  private stationHumGain: GainNode | null = null;
+  private ambienceWind = 0;
+  private ambienceStation = 0;
   private reentryBus: GainNode | null = null;
   private activeTestKind: 'ship' | 'jetpack' | null = null;
   private activeTestStop: (() => void) | null = null;
@@ -612,17 +626,8 @@ export class SoundEngine {
   }
 
   public playTradeSell(): void {
-    this.unlock();
-    if (
-      this.disposed ||
-      this.muted ||
-      this.paused ||
-      !this.ctx ||
-      !this.compressor ||
-      this.ctx.state !== 'running'
-    ) {
-      return;
-    }
+    if (!this.beginUiSound(1.0)) return;
+    if (!this.ctx || !this.compressor) return;
 
     const now = this.ctx.currentTime;
     const freqs = [587.33, 880, 1174.66];
@@ -650,17 +655,8 @@ export class SoundEngine {
   }
 
   public playTradeBuy(): void {
-    this.unlock();
-    if (
-      this.disposed ||
-      this.muted ||
-      this.paused ||
-      !this.ctx ||
-      !this.compressor ||
-      this.ctx.state !== 'running'
-    ) {
-      return;
-    }
+    if (!this.beginUiSound(1.0)) return;
+    if (!this.ctx || !this.compressor) return;
 
     const now = this.ctx.currentTime;
     const freqs = [440, 659.25];
@@ -763,6 +759,292 @@ export class SoundEngine {
     tone('square', entering ? 520 : 760, entering ? 300 : 420, now + 0.4, 0.09, 0.05, 1800);
   }
 
+  // ───────────────────────── Interface / UI sounds ─────────────────────────
+
+  /**
+   * Prepara um som de interface. Funciona com o jogo pausado (menus e loja pausam
+   * o contexto de áudio): retoma o contexto e o suspende de novo ao terminar.
+   */
+  private beginUiSound(holdSec: number): boolean {
+    this.unlock();
+    if (this.disposed || this.muted || !this.ctx || !this.compressor) return false;
+    if (this.ctx.state === 'suspended') {
+      void this.ctx.resume();
+    }
+    this.uiHolds++;
+    window.setTimeout(() => {
+      this.uiHolds = Math.max(0, this.uiHolds - 1);
+      if (
+        this.uiHolds === 0 &&
+        this.paused &&
+        !this.activeTestStop &&
+        this.ctx &&
+        !this.disposed
+      ) {
+        void this.ctx.suspend();
+      }
+    }, holdSec * 1000 + 150);
+    return true;
+  }
+
+  private uiBlip(
+    type: OscillatorType,
+    f0: number,
+    f1: number,
+    start: number,
+    dur: number,
+    peak: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.compressor) return;
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(f0, start);
+    if (f1 !== f0) osc.frequency.exponentialRampToValueAtTime(f1, start + dur);
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(peak, start + 0.008);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(gain);
+    gain.connect(this.compressor);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
+  }
+
+  public playUi(
+    kind: 'click' | 'tab' | 'toggleOn' | 'toggleOff' | 'open' | 'close' | 'deny',
+  ): void {
+    if (!this.beginUiSound(0.3)) return;
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const t = ctx.currentTime;
+    switch (kind) {
+      case 'click':
+        this.uiBlip('sine', 1250, 900, t, 0.06, 0.07);
+        break;
+      case 'tab':
+        this.uiBlip('triangle', 760, 980, t, 0.07, 0.07);
+        break;
+      case 'toggleOn':
+        this.uiBlip('sine', 700, 700, t, 0.06, 0.07);
+        this.uiBlip('sine', 1050, 1050, t + 0.055, 0.08, 0.07);
+        break;
+      case 'toggleOff':
+        this.uiBlip('sine', 1050, 1050, t, 0.06, 0.07);
+        this.uiBlip('sine', 640, 640, t + 0.055, 0.08, 0.07);
+        break;
+      case 'open':
+        this.uiBlip('triangle', 420, 880, t, 0.14, 0.08);
+        this.uiBlip('sine', 1320, 1320, t + 0.09, 0.1, 0.04);
+        break;
+      case 'close':
+        this.uiBlip('triangle', 880, 380, t, 0.14, 0.08);
+        break;
+      case 'deny':
+        this.uiBlip('square', 190, 150, t, 0.16, 0.05);
+        break;
+    }
+  }
+
+  // ───────────────────────────── Passos ─────────────────────────────
+
+  private getSfxNoise(ctx: AudioContext): AudioBuffer {
+    if (!this.sfxNoiseBuffer || this.sfxNoiseBuffer.sampleRate !== ctx.sampleRate) {
+      const len = Math.ceil(ctx.sampleRate * 1.0);
+      const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      const d = buf.getChannelData(0);
+      for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+      this.sfxNoiseBuffer = buf;
+    }
+    return this.sfxNoiseBuffer;
+  }
+
+  private noiseHit(
+    filterType: BiquadFilterType,
+    freq: number,
+    q: number,
+    start: number,
+    dur: number,
+    peak: number,
+  ): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.compressor) return;
+    const src = ctx.createBufferSource();
+    src.buffer = this.getSfxNoise(ctx);
+    const filter = ctx.createBiquadFilter();
+    filter.type = filterType;
+    filter.frequency.value = freq;
+    filter.Q.value = q;
+    const gain = ctx.createGain();
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.linearRampToValueAtTime(peak, start + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.compressor);
+    src.onended = () => {
+      src.disconnect();
+      filter.disconnect();
+      gain.disconnect();
+    };
+    src.start(start, Math.random() * 0.5);
+    src.stop(start + dur + 0.02);
+  }
+
+  /** Passo do personagem. `surface` vem do tipo de terreno sob os pés. */
+  public playFootstep(surface: FootstepSurface, sprinting: boolean): void {
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+    const t = this.ctx.currentTime;
+    if (t - this.lastFootstepAt < 0.07) return;
+    this.lastFootstepAt = t;
+    this.footstepSide = -this.footstepSide;
+    const v = sprinting ? 1.25 : 1;
+    const j = 0.92 + Math.random() * 0.16;
+    const alt = this.footstepSide > 0 ? 1 : 0.9;
+    switch (surface) {
+      case 'grass':
+        this.noiseHit('bandpass', 700 * j, 0.7, t, 0.11, 0.2 * v * alt);
+        this.noiseHit('highpass', 3800, 0.5, t + 0.01, 0.07, 0.05 * v);
+        break;
+      case 'sand':
+        this.noiseHit('bandpass', 1500 * j, 0.5, t, 0.2, 0.17 * v * alt);
+        break;
+      case 'snow':
+        this.noiseHit('highpass', 2400 * j, 0.6, t, 0.06, 0.14 * v * alt);
+        this.noiseHit('highpass', 3300 * j, 0.6, t + 0.045, 0.07, 0.12 * v);
+        this.noiseHit('lowpass', 500, 0.7, t, 0.1, 0.08 * v);
+        break;
+      case 'stone':
+        this.noiseHit('bandpass', 1900 * j, 1.4, t, 0.05, 0.22 * v * alt);
+        this.uiBlip('triangle', 260 * j, 140, t, 0.07, 0.08 * v);
+        break;
+      case 'metal':
+        this.noiseHit('highpass', 2200, 0.8, t, 0.03, 0.12 * v * alt);
+        this.uiBlip('triangle', 520 * j * alt, 500 * j, t, 0.14, 0.07 * v);
+        this.uiBlip('sine', 1310 * j, 1290 * j, t, 0.1, 0.035 * v);
+        break;
+      default:
+        this.noiseHit('bandpass', 950 * j, 0.8, t, 0.09, 0.2 * v * alt);
+        this.uiBlip('sine', 150 * j, 90, t, 0.07, 0.06 * v);
+    }
+  }
+
+  /** Aterrissagem do personagem (queda curta/longa); `intensity` 0..1. */
+  public playFootLanding(surface: FootstepSurface, intensity: number): void {
+    if (
+      this.disposed ||
+      this.muted ||
+      this.paused ||
+      !this.ctx ||
+      !this.compressor ||
+      this.ctx.state !== 'running'
+    ) {
+      return;
+    }
+    const t = this.ctx.currentTime;
+    this.lastFootstepAt = t;
+    const k = 0.5 + Math.min(1, Math.max(0, intensity)) * 0.9;
+    this.noiseHit('lowpass', 420, 0.7, t, 0.2, 0.26 * k);
+    this.uiBlip('sine', 170, 70, t, 0.16, 0.1 * k);
+    if (surface === 'metal') {
+      this.uiBlip('triangle', 430, 410, t, 0.22, 0.08 * k);
+    } else if (surface === 'sand' || surface === 'snow') {
+      this.noiseHit('bandpass', 1500, 0.5, t, 0.24, 0.15 * k);
+    } else {
+      this.noiseHit('bandpass', 1100, 0.9, t, 0.1, 0.14 * k);
+    }
+  }
+
+  // ───────────────────────────── Ambiente ─────────────────────────────
+
+  private ensureAmbience(): void {
+    const ctx = this.ctx;
+    if (!ctx || !this.compressor) return;
+    if (!this.windSource) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.getSfxNoise(ctx);
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.value = 520;
+      filter.Q.value = 0.55;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      // Rajadas lentas modulando o filtro
+      const lfo = ctx.createOscillator();
+      lfo.type = 'sine';
+      lfo.frequency.value = 0.11;
+      const lfoDepth = ctx.createGain();
+      lfoDepth.gain.value = 260;
+      lfo.connect(lfoDepth);
+      lfoDepth.connect(filter.frequency);
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.compressor);
+      src.start();
+      lfo.start();
+      this.windSource = src;
+      this.windFilter = filter;
+      this.windGain = gain;
+      this.windLfo = lfo;
+    }
+    if (!this.stationHumGain) {
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      const lp = ctx.createBiquadFilter();
+      lp.type = 'lowpass';
+      lp.frequency.value = 900;
+      // Frequências médias: celulares não reproduzem graves profundos.
+      const freqs = [110, 164.8, 220.6];
+      const peaks = [0.5, 0.3, 0.16];
+      for (let i = 0; i < freqs.length; i++) {
+        const osc = ctx.createOscillator();
+        osc.type = i === 0 ? 'triangle' : 'sine';
+        osc.frequency.value = freqs[i];
+        const g = ctx.createGain();
+        g.gain.value = peaks[i];
+        osc.connect(g);
+        g.connect(lp);
+        osc.start();
+        this.stationHumOscs.push(osc);
+      }
+      lp.connect(gain);
+      gain.connect(this.compressor);
+      this.stationHumGain = gain;
+    }
+  }
+
+  /** wind e station em 0..1: densidade da atmosfera e proximidade/interior da estação. */
+  public updateAmbience(wind: number, station: number): void {
+    if (this.disposed || !this.ctx) return;
+    const w = Math.min(1, Math.max(0, wind));
+    const st = Math.min(1, Math.max(0, station));
+    if (w < 0.01 && st < 0.01 && this.ambienceWind < 0.01 && this.ambienceStation < 0.01) {
+      return;
+    }
+    this.ambienceWind = w;
+    this.ambienceStation = st;
+    this.ensureAmbience();
+    const now = this.ctx.currentTime;
+    const on = !this.muted && !this.paused;
+    this.windGain?.gain.setTargetAtTime(on ? w * 0.13 : 0, now, 0.6);
+    this.windFilter?.frequency.setTargetAtTime(380 + w * 520, now, 0.8);
+    this.stationHumGain?.gain.setTargetAtTime(on ? st * 0.06 : 0, now, 0.5);
+  }
+
   public playStationDoor(opening: boolean): void {
     if (
       this.disposed ||
@@ -804,17 +1086,8 @@ export class SoundEngine {
   }
 
   public playMissionAccepted(): void {
-    this.unlock();
-    if (
-      this.disposed ||
-      this.muted ||
-      this.paused ||
-      !this.ctx ||
-      !this.compressor ||
-      this.ctx.state !== 'running'
-    ) {
-      return;
-    }
+    if (!this.beginUiSound(1.0)) return;
+    if (!this.ctx || !this.compressor) return;
 
     const now = this.ctx.currentTime;
     const freqs = [523.25, 659.25, 783.99];
@@ -842,17 +1115,8 @@ export class SoundEngine {
   }
 
   public playMissionCompleted(): void {
-    this.unlock();
-    if (
-      this.disposed ||
-      this.muted ||
-      this.paused ||
-      !this.ctx ||
-      !this.compressor ||
-      this.ctx.state !== 'running'
-    ) {
-      return;
-    }
+    if (!this.beginUiSound(1.0)) return;
+    if (!this.ctx || !this.compressor) return;
 
     const now = this.ctx.currentTime;
     const freqs = [523.25, 659.25, 783.99, 1046.5];
@@ -1272,6 +1536,31 @@ export class SoundEngine {
       this.compressor.disconnect();
       this.compressor = null;
     }
+    for (const o of this.stationHumOscs) {
+      try {
+        o.stop();
+      } catch {
+        // already stopped
+      }
+      o.disconnect();
+    }
+    this.stationHumOscs = [];
+    this.stationHumGain?.disconnect();
+    this.stationHumGain = null;
+    try {
+      this.windSource?.stop();
+      this.windLfo?.stop();
+    } catch {
+      // already stopped
+    }
+    this.windSource?.disconnect();
+    this.windLfo?.disconnect();
+    this.windFilter?.disconnect();
+    this.windGain?.disconnect();
+    this.windSource = null;
+    this.windLfo = null;
+    this.windFilter = null;
+    this.windGain = null;
     if (this.duckGain) {
       this.duckGain.disconnect();
       this.duckGain = null;
