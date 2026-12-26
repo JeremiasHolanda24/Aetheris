@@ -62,6 +62,8 @@ export type { FloraHarvestQuery, FloraScanQuery, FloraStats, TreeCollider };
 
 export const FLORA_CELL_STRIDE = 16384;
 export const MAX_STREAMED_CELLS = 900;
+/** Raio de busca máximo estimado (m) para dimensionar o cache de células. */
+const FLORA_SEARCH_RADIUS_EST_M = 560;
 
 export function makeFloraCellKey(
   faceIdx: number,
@@ -595,6 +597,16 @@ export class FloraManager {
       Math.round((planet.planetRadius * (Math.PI * 0.5)) / 32),
     );
     this.cellGridN = Math.min(rawN, FLORA_CELL_STRIDE - 1);
+    // O cache precisa caber a calota de busca inteira (com folga de 2x), senão o
+    // LRU expulsa células que serão pedidas no mesmo frame e o trabalho nunca converge.
+    const cellSizeM =
+      (Math.max(planet.planetRadius, 1) * (Math.PI * 0.5)) / this.cellGridN;
+    const searchRadiusCells = Math.ceil(FLORA_SEARCH_RADIUS_EST_M / cellSizeM);
+    const capCells = Math.PI * (searchRadiusCells + 2) * (searchRadiusCells + 2);
+    this.cellCacheLimit = Math.min(
+      6 * this.cellGridN * this.cellGridN,
+      Math.max(MAX_STREAMED_CELLS, Math.ceil(capCells * 2)),
+    );
     this.cellCache.clear();
     this.localCellsScratch.length = 0;
     this.streamCellsPending = true;
@@ -610,12 +622,14 @@ export class FloraManager {
     return true;
   }
 
+  private cellCacheLimit = MAX_STREAMED_CELLS;
+
   private setCachedCell(key: number, entry: FloraCellEntry): void {
     if (this.cellCache.has(key)) {
       this.cellCache.delete(key);
     }
     this.cellCache.set(key, entry);
-    while (this.cellCache.size > MAX_STREAMED_CELLS) {
+    while (this.cellCache.size > this.cellCacheLimit) {
       const oldest = this.cellCache.keys().next().value;
       if (oldest === undefined) break;
       this.cellCache.delete(oldest);
@@ -870,6 +884,14 @@ export class FloraManager {
     let builtAny = false;
     let missingRemaining = false;
 
+    // Corte barato ANTES de construir células ausentes: o retângulo i/j inclui
+    // cantos fora da calota circular de busca; construí-los gasta o orçamento e
+    // enche o cache com células que serão descartadas logo depois.
+    const cellStep = 2 / n;
+    const cullAng = baseAngle + Math.min(Math.PI, cellStep * 1.5);
+    const canPreCull = cullAng < Math.PI;
+    const cosCull = canPreCull ? Math.cos(cullAng) : -1;
+
     for (let f = 0; f < CUBE_FACES.length; f++) {
       let iMin = 0;
       let iMax = n - 1;
@@ -935,6 +957,21 @@ export class FloraManager {
             this.cellCache.delete(key);
             this.cellCache.set(key, entry);
           } else {
+            if (canPreCull) {
+              const faceDef = CUBE_FACES[f];
+              const uM = -1 + (i + 0.5) * cellStep;
+              const vM = -1 + (j + 0.5) * cellStep;
+              const cc = spherifyCubePoint(
+                faceDef.normal[0] + uM * faceDef.uAxis[0] + vM * faceDef.vAxis[0],
+                faceDef.normal[1] + uM * faceDef.uAxis[1] + vM * faceDef.vAxis[1],
+                faceDef.normal[2] + uM * faceDef.uAxis[2] + vM * faceDef.vAxis[2],
+              );
+              const ccLen = Math.hypot(cc.nx, cc.ny, cc.nz) || 1;
+              const cdot =
+                (cc.nx * targetDir.x + cc.ny * targetDir.y + cc.nz * targetDir.z) /
+                ccLen;
+              if (cdot <= cosCull) continue;
+            }
             if (performance.now() - budgetStartMs >= budgetMs) {
               missingRemaining = true;
               continue;
@@ -965,7 +1002,11 @@ export class FloraManager {
       this.groupCache.delete(groupId);
     }
     this.groupCache.set(groupId, data);
-    while (this.groupCache.size > GROUP_CACHE_LIMIT) {
+    const groupLimit = Math.max(
+      GROUP_CACHE_LIMIT,
+      Math.ceil(this.visibleGroups.length * 1.5),
+    );
+    while (this.groupCache.size > groupLimit) {
       const oldest = this.groupCache.keys().next().value;
       if (oldest === undefined) break;
       this.groupCache.delete(oldest);
