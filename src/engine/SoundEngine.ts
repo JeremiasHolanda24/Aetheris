@@ -67,6 +67,9 @@ export class SoundEngine {
   private thrusterBus: GainNode | null = null;
   private thrusterLimiter: DynamicsCompressorNode | null = null;
   private thrusterPostGain: GainNode | null = null;
+  /** Abaixa os demais sons enquanto a reentrada toca (ela tem prioridade). */
+  private duckGain: GainNode | null = null;
+  private reentryBus: GainNode | null = null;
   private activeTestKind: 'ship' | 'jetpack' | null = null;
   private activeTestStop: (() => void) | null = null;
   private thrusterNoiseBuffer: AudioBuffer | null = null;
@@ -111,8 +114,16 @@ export class SoundEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.9;
 
-      this.compressor.connect(this.masterGain);
+      this.duckGain = this.ctx.createGain();
+      this.duckGain.gain.value = 1;
+      this.compressor.connect(this.duckGain);
+      this.duckGain.connect(this.masterGain);
       this.masterGain.connect(this.ctx.destination);
+
+      // Reentrada: barramento próprio, fora do compressor geral, para não ser comprimida.
+      this.reentryBus = this.ctx.createGain();
+      this.reentryBus.gain.value = 1;
+      this.reentryBus.connect(this.masterGain);
 
       // Propulsores: barramento próprio, fora do compressor geral.
       this.thrusterLimiter = this.ctx.createDynamicsCompressor();
@@ -129,7 +140,7 @@ export class SoundEngine {
         THRUSTER_OUTPUT_BASE;
       this.thrusterBus.connect(this.thrusterLimiter);
       this.thrusterLimiter.connect(this.thrusterPostGain);
-      this.thrusterPostGain.connect(this.masterGain);
+      this.thrusterPostGain.connect(this.duckGain);
     }
 
     if (this.ctx.state === 'suspended') {
@@ -1010,7 +1021,7 @@ export class SoundEngine {
       gain.gain.setValueAtTime(0.001, now);
 
       source.connect(gain);
-      gain.connect(this.compressor);
+      gain.connect(this.reentryBus ?? this.compressor);
       source.start(now);
 
       this.reentrySource = source;
@@ -1019,8 +1030,13 @@ export class SoundEngine {
 
     if (this.reentryGain && this.reentrySource) {
       const targetVol = active
-        ? Math.min(0.28, 0.04 + reentryIntensity * 0.24)
+        ? Math.min(1.1, 0.25 + reentryIntensity * 0.85)
         : 0;
+      // Os outros sons (propulsores, efeitos) recuam até ~35% no pico da reentrada.
+      if (this.duckGain) {
+        const duck = active ? Math.max(0.35, 1 - reentryIntensity * 0.65) : 1;
+        this.duckGain.gain.setTargetAtTime(duck, now, active ? 0.12 : 0.4);
+      }
       this.reentryGain.gain.setTargetAtTime(targetVol, now, active ? 0.14 : 0.22);
       this.reentrySource.playbackRate.setTargetAtTime(
         0.92 + reentryIntensity * 0.16,
@@ -1255,6 +1271,14 @@ export class SoundEngine {
     if (this.compressor) {
       this.compressor.disconnect();
       this.compressor = null;
+    }
+    if (this.duckGain) {
+      this.duckGain.disconnect();
+      this.duckGain = null;
+    }
+    if (this.reentryBus) {
+      this.reentryBus.disconnect();
+      this.reentryBus = null;
     }
     if (this.masterGain) {
       this.masterGain.disconnect();
