@@ -1,8 +1,11 @@
 import {
+  ATMOSPHERE_HEIGHT_MAX,
+  ATMOSPHERE_HEIGHT_MIN,
   AUDIO_VOLUME_MAX,
   CameraMode,
   CharacterCameraMode,
   DEFAULT_CONFIG,
+  LEGACY_ATMOSPHERE_HEIGHT,
   SimulationConfig,
 } from './types/simulation';
 
@@ -91,8 +94,16 @@ export function createInitialConfig(isTouch: boolean): SimulationConfig {
       if (isFiniteNum(p.planetRadius)) base.planet.planetRadius = p.planetRadius;
       if (isFiniteNum(p.maxHeight)) base.planet.maxHeight = p.maxHeight;
       if (isFiniteNum(p.noiseScale)) base.planet.noiseScale = p.noiseScale;
-      if (isFiniteNum(p.atmosphereHeight)) {
-        base.planet.atmosphereHeight = p.atmosphereHeight;
+      // Quem ainda tem o antigo padrão (70 m) salvo passa ao novo padrão;
+      // valores personalizados são mantidos (limitados ao intervalo do slider).
+      if (
+        isFiniteNum(p.atmosphereHeight) &&
+        p.atmosphereHeight !== LEGACY_ATMOSPHERE_HEIGHT
+      ) {
+        base.planet.atmosphereHeight = Math.min(
+          ATMOSPHERE_HEIGHT_MAX,
+          Math.max(ATMOSPHERE_HEIGHT_MIN, p.atmosphereHeight),
+        );
       }
       if (isFiniteNum(p.seaLevel)) base.planet.seaLevel = p.seaLevel;
       if (typeof p.wireframe === 'boolean') base.planet.wireframe = p.wireframe;

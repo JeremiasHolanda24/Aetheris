@@ -1,7 +1,12 @@
 import React from 'react';
 import { RotateCcw } from 'lucide-react';
 import { createDefaultConfig } from '../../settingsStorage';
-import { QualityLevel, SimulationConfig } from '../../types/simulation';
+import {
+  ATMOSPHERE_HEIGHT_MAX,
+  ATMOSPHERE_HEIGHT_MIN,
+  QualityLevel,
+  SimulationConfig,
+} from '../../types/simulation';
 import { SliderRow } from './SliderRow';
 import { ToggleRow } from './ToggleRow';
 
@@ -127,8 +132,8 @@ export const GraphicsTab: React.FC<GraphicsTabProps> = ({
             id="atmosphereHeight"
             label="Atmosfera"
             value={config.planet.atmosphereHeight}
-            min={25}
-            max={140}
+            min={ATMOSPHERE_HEIGHT_MIN}
+            max={ATMOSPHERE_HEIGHT_MAX}
             step={5}
             unit="m"
             activeSliderId={activeSliderId}
