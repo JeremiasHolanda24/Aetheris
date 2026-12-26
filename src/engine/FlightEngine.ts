@@ -2067,6 +2067,7 @@ export class FlightEngine {
         }
       }
       this.playerMode = 'character';
+      this.soundEngine.playShipHatch(false);
       this.shipModel.setPilotSeated(false);
       this.inputController.setPlayerMode('character');
       this.character.spawnNearShip(
@@ -2095,6 +2096,7 @@ export class FlightEngine {
     } else {
       if (this.playerMode !== 'ship') {
         this.playerMode = 'ship';
+        this.soundEngine.playShipHatch(true);
         this.shipModel.setPilotSeated(true);
         this.inputController.setPlayerMode('ship');
         this.character.setVisible(false);
