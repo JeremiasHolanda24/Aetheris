@@ -64,6 +64,9 @@ export interface ShipModelHandle {
     rollRad?: number,
     headingDeg?: number,
     targetBearingDeg?: number,
+    fuelRatio?: number,
+    hullRatio?: number,
+    altitudeActive?: boolean,
   ) => void;
   updateEffects: (
     elapsed: number,
@@ -209,11 +212,13 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
         }),
   );
 
-  // Dynamic Cockpit MFD CanvasTextures (logical 512x384 scaled onto 256x192 GPU textures = 75% less upload/fill)
+  // Dynamic Cockpit MFD CanvasTextures (logical 512x384 rendered at 384x288 for crisp instrument readability)
   const MFD_LOGICAL_W = 512;
   const MFD_LOGICAL_H = 384;
-  const MFD_TEX_W = 256;
-  const MFD_TEX_H = 192;
+  const MFD_TEX_W = 384;
+  const MFD_TEX_H = 288;
+  const HUD_TEX_W = 256;
+  const HUD_TEX_H = 192;
   const createInstrumentScreen = (w = MFD_TEX_W, h = MFD_TEX_H) => {
     const canvas = document.createElement('canvas');
     canvas.width = w;
@@ -241,11 +246,11 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
 
   // Transparent Green HUD Combiner Glass projection CanvasTexture (256x192 logical 512x384)
   const hudCanvas = document.createElement('canvas');
-  hudCanvas.width = MFD_TEX_W;
-  hudCanvas.height = MFD_TEX_H;
+  hudCanvas.width = HUD_TEX_W;
+  hudCanvas.height = HUD_TEX_H;
   const hudCtx = hudCanvas.getContext('2d');
   if (hudCtx) {
-    hudCtx.scale(MFD_TEX_W / MFD_LOGICAL_W, MFD_TEX_H / MFD_LOGICAL_H);
+    hudCtx.scale(HUD_TEX_W / MFD_LOGICAL_W, HUD_TEX_H / MFD_LOGICAL_H);
   }
   const hudTex = trackTex(new THREE.CanvasTexture(hudCanvas));
   hudTex.colorSpace = THREE.SRGBColorSpace;
@@ -276,119 +281,530 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     }),
   );
 
-  const drawSpeedConsole = (speed: number, isBoosting: boolean) => {
+  const drawChamferPath = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    cut: number,
+  ) => {
+    ctx.beginPath();
+    ctx.moveTo(x + cut, y);
+    ctx.lineTo(x + w - cut, y);
+    ctx.lineTo(x + w, y + cut);
+    ctx.lineTo(x + w, y + h - cut);
+    ctx.lineTo(x + w - cut, y + h);
+    ctx.lineTo(x + cut, y + h);
+    ctx.lineTo(x, y + h - cut);
+    ctx.lineTo(x, y + cut);
+    ctx.closePath();
+  };
+
+  const drawPanelBase = (
+    ctx: CanvasRenderingContext2D,
+    accent: string,
+    tintRgb: string,
+  ) => {
+    const w = MFD_LOGICAL_W;
+    const h = MFD_LOGICAL_H;
+
+    // Deep smoked cockpit glass backing with subtle gradient glow
+    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    bg.addColorStop(0, '#070d18');
+    bg.addColorStop(0.45, '#0b1322');
+    bg.addColorStop(1, '#050a12');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    // Subtle upper atmospheric/glass sheen matching dashboard CRT style
+    const topGlow = ctx.createLinearGradient(0, 0, 0, 120);
+    topGlow.addColorStop(0, `rgba(${tintRgb}, 0.16)`);
+    topGlow.addColorStop(1, `rgba(${tintRgb}, 0)`);
+    ctx.fillStyle = topGlow;
+    ctx.fillRect(0, 0, w, 120);
+
+    // Crisp horizontal scanlines
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.04)';
+    for (let sy = 6; sy < h; sy += 6) {
+      ctx.fillRect(14, sy, w - 28, 2);
+    }
+
+    // Outer chamfered bezel frame
+    drawChamferPath(ctx, 8, 8, w - 16, h - 16, 18);
+    ctx.strokeStyle = `rgba(${tintRgb}, 0.55)`;
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
+    // Inner recessed hairline frame
+    drawChamferPath(ctx, 16, 16, w - 32, h - 32, 13);
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.18)';
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+
+    // High-contrast corner registration ticks
+    ctx.strokeStyle = accent;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    // Top-left & Top-right micro rails
+    ctx.moveTo(26, 8);
+    ctx.lineTo(94, 8);
+    ctx.moveTo(w - 94, 8);
+    ctx.lineTo(w - 26, 8);
+    // Bottom-left & Bottom-right micro rails
+    ctx.moveTo(26, h - 8);
+    ctx.lineTo(94, h - 8);
+    ctx.moveTo(w - 94, h - 8);
+    ctx.lineTo(w - 26, h - 8);
+    ctx.stroke();
+  };
+
+  const drawFramedBar = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    ratio: number,
+    fillColor: string,
+    highlightColor: string,
+    divisions: number,
+    emptyWarning = false,
+  ) => {
+    const r = THREE.MathUtils.clamp(ratio, 0, 1);
+
+    // Recessed trough
+    ctx.fillStyle = emptyWarning
+      ? 'rgba(127, 29, 29, 0.35)'
+      : 'rgba(15, 23, 42, 0.85)';
+    ctx.fillRect(x, y, w, h);
+
+    // Active luminous bar
+    if (r > 0.004) {
+      const innerPad = 3;
+      const fillW = Math.max(4, (w - innerPad * 2) * r);
+      const innerH = h - innerPad * 2;
+      ctx.fillStyle = fillColor;
+      ctx.fillRect(x + innerPad, y + innerPad, fillW, innerH);
+
+      // Top backlit highlight strip (NMS-inspired crisp glow line)
+      ctx.fillStyle = highlightColor;
+      ctx.fillRect(x + innerPad, y + innerPad, fillW, Math.max(3, innerH * 0.24));
+    }
+
+    // Subtle division ticks carved across the trough
+    if (divisions > 1) {
+      ctx.fillStyle = 'rgba(5, 10, 18, 0.82)';
+      for (let i = 1; i < divisions; i++) {
+        const tx = Math.round(x + (w * i) / divisions);
+        ctx.fillRect(tx - 1.5, y + 2, 3, h - 4);
+      }
+    }
+
+    // Outer frame stroke
+    ctx.strokeStyle = emptyWarning
+      ? 'rgba(248, 113, 113, 0.85)'
+      : 'rgba(203, 213, 225, 0.45)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(x, y, w, h);
+  };
+
+  const drawSkewBadge = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    skew: number,
+    fill: string,
+    stroke: string,
+  ) => {
+    ctx.beginPath();
+    ctx.moveTo(x + skew, y);
+    ctx.lineTo(x + w + skew, y);
+    ctx.lineTo(x + w, y + h);
+    ctx.lineTo(x, y + h);
+    ctx.closePath();
+    ctx.fillStyle = fill;
+    ctx.fill();
+    ctx.strokeStyle = stroke;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  };
+
+  const drawSpeedConsole = (
+    speed: number,
+    isBoosting: boolean,
+    inSpace: boolean,
+    fuelRatio: number,
+  ) => {
     const ctx = speedScreen.ctx;
     if (!ctx) return;
     const w = MFD_LOGICAL_W;
-    const h = MFD_LOGICAL_H;
+    const clampedFuel = THREE.MathUtils.clamp(fuelRatio, 0, 1);
+    const fuelPct = Math.round(clampedFuel * 100);
+    const fuelEmpty = fuelPct <= 0;
+    const fuelLow = !fuelEmpty && fuelPct < 25;
+
     const accent = isBoosting ? '#fbbf24' : '#38bdf8';
+    const accentRgb = isBoosting ? '251, 191, 36' : '56, 189, 248';
+    drawPanelBase(ctx, accent, accentRgb);
 
-    ctx.fillStyle = '#040a12';
-    ctx.fillRect(0, 0, w, h);
+    // Header strip
+    ctx.fillStyle = `rgba(${accentRgb}, 0.14)`;
+    ctx.fillRect(20, 22, w - 40, 52);
 
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
+    // Skewed >>> thrust badge (inspired by reference image left chevron box)
+    drawSkewBadge(
+      ctx,
+      30,
+      31,
+      58,
+      34,
+      8,
+      isBoosting ? 'rgba(251, 191, 36, 0.32)' : `rgba(${accentRgb}, 0.22)`,
+      accent,
+    );
+    ctx.fillStyle = isBoosting ? '#fef3c7' : '#e0f2fe';
+    ctx.font = 'bold 24px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('>>>', 63, 49);
 
-    ctx.fillStyle = isBoosting
-      ? 'rgba(251, 191, 36, 0.22)'
-      : 'rgba(56, 189, 248, 0.18)';
-    ctx.fillRect(18, 18, w - 36, 66);
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = accent;
+    ctx.font = 'bold 27px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('VELOCIDADE', 106, 58);
+
+    // Right status pill inside header strip
+    const tagText = isBoosting ? 'TURBO' : fuelEmpty ? 'NO TURBO' : 'CRUZ';
+    const tagColor = isBoosting
+      ? '#fde68a'
+      : fuelEmpty
+        ? '#fca5a5'
+        : '#bae6fd';
+    const tagFill = isBoosting
+      ? 'rgba(217, 119, 6, 0.38)'
+      : fuelEmpty
+        ? 'rgba(185, 28, 28, 0.42)'
+        : 'rgba(14, 116, 144, 0.32)';
+    const tagStroke = isBoosting ? '#fbbf24' : fuelEmpty ? '#f87171' : '#38bdf8';
+    drawSkewBadge(ctx, w - 166, 31, 128, 34, 6, tagFill, tagStroke);
+    ctx.fillStyle = tagColor;
+    ctx.font = 'bold 21px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tagText, w - 99, 49);
+    ctx.textBaseline = 'alphabetic';
+
+    // Divider line
+    ctx.fillStyle = `rgba(${accentRgb}, 0.32)`;
+    ctx.fillRect(28, 84, w - 56, 2);
+
+    // Primary readout zone (reference style: big bold right-aligned numeric readout + subtle left context)
+    const maxCap = inSpace ? (isBoosting ? 400 : 300) : 100;
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+    ctx.font = 'bold 20px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText(inSpace ? 'ESPAÇO' : 'ATMOS', 32, 134);
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.58)';
+    ctx.font = 'bold 19px monospace';
+    ctx.fillText(`LIM ${maxCap}`, 32, 162);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 104px monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(String(Math.max(0, Math.round(speed))), w - 104, 180);
 
     ctx.fillStyle = accent;
-    ctx.font = 'bold 34px monospace';
+    ctx.font = 'bold 31px monospace';
+    ctx.fillText('m/s', w - 30, 178);
+
+    // Speed gauge bar
+    const speedRatio = THREE.MathUtils.clamp(speed / maxCap, 0, 1);
+    drawFramedBar(
+      ctx,
+      30,
+      198,
+      w - 60,
+      30,
+      speedRatio,
+      isBoosting ? '#f59e0b' : '#0ea5e9',
+      isBoosting ? '#fef3c7' : '#bae6fd',
+      4,
+      false,
+    );
+
+    // Middle divider separating Speed module and Turbo Fuel module
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.fillRect(28, 248, w - 56, 2);
+    ctx.fillStyle = accent;
+    ctx.fillRect(28, 247, 26, 4);
+    ctx.fillRect(w - 54, 247, 26, 4);
+
+    // Turbo Fuel Module
+    const fuelColor = fuelEmpty
+      ? '#ef4444'
+      : fuelLow
+        ? '#f97316'
+        : isBoosting
+          ? '#fbbf24'
+          : '#eab308';
+    const fuelHighlight = fuelEmpty
+      ? '#fca5a5'
+      : fuelLow
+        ? '#fed7aa'
+        : '#fef08a';
+    const fuelLabelColor = fuelEmpty
+      ? '#fca5a5'
+      : fuelLow
+        ? '#fdba74'
+        : '#fde68a';
+
+    // Crisp vector bolt icon (avoids inconsistent emoji rendering across browsers)
+    ctx.fillStyle = fuelLabelColor;
+    ctx.beginPath();
+    ctx.moveTo(42, 265);
+    ctx.lineTo(31, 281);
+    ctx.lineTo(39, 281);
+    ctx.lineTo(36, 294);
+    ctx.lineTo(49, 276);
+    ctx.lineTo(41, 276);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.font = 'bold 26px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText('VELOCIDADE', 30, 62);
+    ctx.fillText('COMBUST. TURBO', 58, 288);
 
     ctx.textAlign = 'right';
+    ctx.fillStyle = fuelEmpty ? '#f87171' : '#f8fafc';
     ctx.font = 'bold 28px monospace';
-    ctx.fillText(isBoosting ? 'TURBO' : 'NORM', w - 30, 62);
+    ctx.fillText(fuelEmpty ? 'VAZIO' : `${fuelPct}%`, w - 30, 288);
 
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 132px monospace';
-    ctx.textAlign = 'left';
-    ctx.fillText(String(Math.max(0, Math.round(speed))), 30, 232);
-
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = 'bold 42px monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText('m/s', w - 32, 232);
-
-    const barRatio = THREE.MathUtils.clamp(speed / 120, 0, 1);
-    const segs = 12;
-    const filledSegs = Math.round(barRatio * segs);
-    const barX = 32;
-    const barY = 294;
-    const segW = 32;
-    const gap = 5.5;
-    for (let i = 0; i < segs; i++) {
-      ctx.fillStyle =
-        i < filledSegs
-          ? i >= 9
-            ? '#f59e0b'
-            : accent
-          : 'rgba(148, 163, 184, 0.26)';
-      ctx.fillRect(barX + i * (segW + gap), barY, segW, 48);
-    }
+    drawFramedBar(
+      ctx,
+      30,
+      304,
+      w - 60,
+      40,
+      clampedFuel,
+      fuelColor,
+      fuelHighlight,
+      5,
+      fuelEmpty,
+    );
 
     speedScreen.tex.needsUpdate = true;
   };
 
-  const drawAltConsole = (altitude: number, inSpace: boolean) => {
+  const drawAltConsole = (
+    altitude: number,
+    inSpace: boolean,
+    hullRatio: number,
+    altitudeActive = true,
+  ) => {
     const ctx = altScreen.ctx;
     if (!ctx) return;
     const w = MFD_LOGICAL_W;
-    const h = MFD_LOGICAL_H;
-    const accent = inSpace ? '#a78bfa' : '#34d399';
+    const clampedHull = THREE.MathUtils.clamp(hullRatio, 0, 1);
+    const hullPct = Math.round(clampedHull * 100);
+    const hullCrit = hullPct < 35;
+    const hullWarn = !hullCrit && hullPct < 65;
 
-    ctx.fillStyle = '#040a12';
-    ctx.fillRect(0, 0, w, h);
+    const accent = !altitudeActive
+      ? '#64748b'
+      : inSpace
+        ? '#a78bfa'
+        : '#34d399';
+    const accentRgb = !altitudeActive
+      ? '100, 116, 139'
+      : inSpace
+        ? '167, 139, 250'
+        : '52, 211, 153';
+    drawPanelBase(ctx, accent, accentRgb);
 
-    ctx.strokeStyle = accent;
-    ctx.lineWidth = 6;
-    ctx.strokeRect(10, 10, w - 20, h - 20);
+    // Header strip
+    ctx.fillStyle = `rgba(${accentRgb}, 0.14)`;
+    ctx.fillRect(20, 22, w - 40, 52);
 
-    ctx.fillStyle = inSpace
-      ? 'rgba(167, 139, 250, 0.22)'
-      : 'rgba(52, 211, 153, 0.18)';
-    ctx.fillRect(18, 18, w - 36, 66);
+    // Small skewed altitude marker badge
+    drawSkewBadge(
+      ctx,
+      30,
+      31,
+      52,
+      34,
+      8,
+      `rgba(${accentRgb}, 0.22)`,
+      accent,
+    );
+    ctx.strokeStyle = !altitudeActive
+      ? '#cbd5e1'
+      : inSpace
+        ? '#ede9fe'
+        : '#d1fae5';
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(46, 54);
+    ctx.lineTo(60, 39);
+    ctx.lineTo(74, 54);
+    ctx.stroke();
 
     ctx.fillStyle = accent;
-    ctx.font = 'bold 34px monospace';
+    ctx.font = 'bold 27px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText('ALTITUDE', 30, 62);
+    ctx.fillText('ALTITUDE', 100, 58);
 
-    ctx.textAlign = 'right';
-    ctx.font = 'bold 28px monospace';
-    ctx.fillText(inSpace ? 'ORBIT' : 'ATMOS', w - 30, 62);
+    // Right regime tag
+    drawSkewBadge(
+      ctx,
+      w - 156,
+      31,
+      118,
+      34,
+      6,
+      !altitudeActive
+        ? 'rgba(51, 65, 85, 0.55)'
+        : inSpace
+          ? 'rgba(109, 40, 217, 0.34)'
+          : 'rgba(5, 150, 105, 0.30)',
+      accent,
+    );
+    ctx.fillStyle = !altitudeActive
+      ? '#94a3b8'
+      : inSpace
+        ? '#ddd6fe'
+        : '#a7f3d0';
+    ctx.font = 'bold 21px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(!altitudeActive ? 'OFF' : inSpace ? 'LUA' : 'ATMOS', w - 94, 49);
+    ctx.textBaseline = 'alphabetic';
 
+    // Divider line
+    ctx.fillStyle = `rgba(${accentRgb}, 0.32)`;
+    ctx.fillRect(28, 84, w - 56, 2);
+
+    // Primary readout zone
     const roundedAlt = Math.max(0, Math.round(altitude));
-    const altText =
-      roundedAlt >= 10000
+    const altText = !altitudeActive
+      ? '---'
+      : roundedAlt >= 10000
         ? `${(roundedAlt / 1000).toFixed(1)}k`
         : String(roundedAlt);
 
-    ctx.fillStyle = '#ffffff';
-    ctx.font = 'bold 124px monospace';
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+    ctx.font = 'bold 20px monospace';
     ctx.textAlign = 'left';
-    ctx.fillText(altText, 30, 232);
+    ctx.fillText(
+      !altitudeActive
+        ? 'FORA'
+        : roundedAlt <= 4
+          ? 'POUSO'
+          : roundedAlt < 45
+            ? 'BAIXA'
+            : 'SOLO',
+      32,
+      134,
+    );
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.58)';
+    ctx.font = 'bold 19px monospace';
+    ctx.fillText(
+      !altitudeActive ? 'ATMOSF.' : inSpace ? 'SUPERF.' : 'ATMOSF.',
+      32,
+      162,
+    );
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.font = 'bold 42px monospace';
+    ctx.fillStyle = altitudeActive ? '#f8fafc' : '#64748b';
+    ctx.font = 'bold 104px monospace';
     ctx.textAlign = 'right';
-    ctx.fillText('m', w - 32, 232);
+    ctx.fillText(altText, w - (altitudeActive ? 76 : 34), 180);
 
-    const barRatio = THREE.MathUtils.clamp(altitude / 220, 0, 1);
-    const segs = 12;
-    const filledSegs = Math.round(barRatio * segs);
-    const barX = 32;
-    const barY = 294;
-    const segW = 32;
-    const gap = 5.5;
-    for (let i = 0; i < segs; i++) {
-      ctx.fillStyle = i < filledSegs ? accent : 'rgba(148, 163, 184, 0.26)';
-      ctx.fillRect(barX + i * (segW + gap), barY, segW, 48);
+    if (altitudeActive) {
+      ctx.fillStyle = accent;
+      ctx.font = 'bold 34px monospace';
+      ctx.fillText('m', w - 32, 178);
     }
+
+    // Altitude gauge bar
+    const altBarRatio = altitudeActive
+      ? THREE.MathUtils.clamp(altitude / 220, 0, 1)
+      : 0;
+    drawFramedBar(
+      ctx,
+      30,
+      198,
+      w - 60,
+      30,
+      altBarRatio,
+      !altitudeActive ? '#475569' : inSpace ? '#8b5cf6' : '#10b981',
+      !altitudeActive ? '#94a3b8' : inSpace ? '#ddd6fe' : '#a7f3d0',
+      4,
+      false,
+    );
+
+    // Middle divider separating Altitude module and Ship Condition module
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
+    ctx.fillRect(28, 248, w - 56, 2);
+    ctx.fillStyle = hullCrit ? '#f87171' : hullWarn ? '#fbbf24' : '#34d399';
+    ctx.fillRect(28, 247, 26, 4);
+    ctx.fillRect(w - 54, 247, 26, 4);
+
+    // Ship Condition / Hull Module (matches SHIELD module layout in reference cockpit)
+    const hullColor = hullCrit ? '#ef4444' : hullWarn ? '#f59e0b' : '#10b981';
+    const hullHighlight = hullCrit
+      ? '#fca5a5'
+      : hullWarn
+        ? '#fde68a'
+        : '#a7f3d0';
+    const hullLabelColor = hullCrit
+      ? '#fca5a5'
+      : hullWarn
+        ? '#fde68a'
+        : '#6ee7b7';
+    const hullStatus = hullCrit
+      ? `CRÍT ${hullPct}%`
+      : hullWarn
+        ? `DANO ${hullPct}%`
+        : `${hullPct}% OK`;
+
+    // Crisp vector shield icon matching the turbo bolt module
+    ctx.strokeStyle = hullLabelColor;
+    ctx.lineWidth = 2.6;
+    ctx.beginPath();
+    ctx.moveTo(40, 267);
+    ctx.lineTo(50, 271);
+    ctx.lineTo(48, 284);
+    ctx.lineTo(40, 292);
+    ctx.lineTo(32, 284);
+    ctx.lineTo(30, 271);
+    ctx.closePath();
+    ctx.stroke();
+
+    ctx.fillStyle = hullLabelColor;
+    ctx.font = 'bold 26px monospace';
+    ctx.textAlign = 'left';
+    ctx.fillText('CONDIÇÃO NAVE', 58, 288);
+
+    ctx.textAlign = 'right';
+    ctx.fillStyle = hullCrit ? '#f87171' : hullWarn ? '#fbbf24' : '#f8fafc';
+    ctx.font = 'bold 27px monospace';
+    ctx.fillText(hullStatus, w - 30, 288);
+
+    drawFramedBar(
+      ctx,
+      30,
+      304,
+      w - 60,
+      40,
+      clampedHull,
+      hullColor,
+      hullHighlight,
+      5,
+      hullCrit,
+    );
 
     altScreen.tex.needsUpdate = true;
   };
@@ -399,6 +815,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     headingDeg: number,
     pitchRad: number,
     rollRad: number,
+    altitudeActive = true,
   ) => {
     const ctx = hudCtx;
     if (!ctx) return;
@@ -433,7 +850,7 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     ctx.fillText(String(Math.round(speed)), 69, cy + 9);
 
     ctx.strokeRect(w - 118, cy - 26, 98, 48);
-    ctx.fillText(String(Math.round(altitude)), w - 69, cy + 9);
+    ctx.fillText(altitudeActive ? String(Math.round(altitude)) : '---', w - 69, cy + 9);
 
     // Center Boresight Watermark Reticle (- v -)
     ctx.beginPath();
@@ -470,9 +887,9 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     hudTex.needsUpdate = true;
   };
 
-  drawSpeedConsole(0, false);
-  drawAltConsole(0, false);
-  drawHudCombiner(0, 0, 0, 0, 0);
+  drawSpeedConsole(0, false, false, 1);
+  drawAltConsole(0, false, 1, true);
+  drawHudCombiner(0, 0, 0, 0, 0, true);
 
   const canopyMat = trackMat(
     isMobileOrSoftware
@@ -1427,11 +1844,16 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
   let lastSpeedText = '';
   let lastSpeedBucket = -1;
   let lastBoostState = false;
+  let lastSpeedSpaceState = false;
+  let lastFuelPctBucket = -1;
   let lastAltText = '';
   let lastAltBucket = -1;
   let lastSpaceState = false;
+  let lastAltActiveState = true;
+  let lastHullPctBucket = -1;
   let lastHudSpeed = -1;
   let lastHudAlt = -1;
+  let lastHudAltActive = true;
   let lastHudHeading = -1;
   let lastHudPitch = 999;
   let lastHudRoll = 999;
@@ -1472,6 +1894,9 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
     rollRad = 0,
     headingDeg = 0,
     _targetBearingDeg = 0,
+    fuelRatio = 1,
+    hullRatio = 1,
+    altitudeActive = true,
   ) => {
     if (!cockpitActive) return;
 
@@ -1481,54 +1906,77 @@ export function createShipModel(isMobileOrSoftware: boolean): ShipModelHandle {
 
     const speedRounded = Math.max(0, Math.round(speed));
     const speedText = String(speedRounded);
-    const speedBucket = Math.round(THREE.MathUtils.clamp(speed / 120, 0, 1) * 12);
+    const maxCap = inSpace ? (isBoosting ? 400 : 300) : 100;
+    const speedBucket = Math.round(THREE.MathUtils.clamp(speed / maxCap, 0, 1) * 20);
+    const fuelPctBucket = Math.round(THREE.MathUtils.clamp(fuelRatio, 0, 1) * 100);
     if (
       speedText !== lastSpeedText ||
       speedBucket !== lastSpeedBucket ||
-      isBoosting !== lastBoostState
+      isBoosting !== lastBoostState ||
+      inSpace !== lastSpeedSpaceState ||
+      fuelPctBucket !== lastFuelPctBucket
     ) {
       lastSpeedText = speedText;
       lastSpeedBucket = speedBucket;
       lastBoostState = isBoosting;
-      drawSpeedConsole(speed, isBoosting);
+      lastSpeedSpaceState = inSpace;
+      lastFuelPctBucket = fuelPctBucket;
+      drawSpeedConsole(speed, isBoosting, inSpace, fuelRatio);
     }
 
     const altRounded = Math.max(0, Math.round(altitude));
-    const altText =
-      altRounded >= 10000
+    const altText = !altitudeActive
+      ? '---'
+      : altRounded >= 10000
         ? `${(altRounded / 1000).toFixed(1)}k`
         : String(altRounded);
-    const altBucket = Math.round(THREE.MathUtils.clamp(altitude / 220, 0, 1) * 12);
+    const altBucket = altitudeActive
+      ? Math.round(THREE.MathUtils.clamp(altitude / 220, 0, 1) * 20)
+      : 0;
+    const hullPctBucket = Math.round(THREE.MathUtils.clamp(hullRatio, 0, 1) * 100);
     if (
       altText !== lastAltText ||
       altBucket !== lastAltBucket ||
-      inSpace !== lastSpaceState
+      inSpace !== lastSpaceState ||
+      altitudeActive !== lastAltActiveState ||
+      hullPctBucket !== lastHullPctBucket
     ) {
       lastAltText = altText;
       lastAltBucket = altBucket;
       lastSpaceState = inSpace;
-      drawAltConsole(altitude, inSpace);
+      lastAltActiveState = altitudeActive;
+      lastHullPctBucket = hullPctBucket;
+      drawAltConsole(altitude, inSpace, hullRatio, altitudeActive);
     }
 
     hudUpdateAccum += dt;
     if (hudUpdateAccum >= 0.08) {
       hudUpdateAccum = 0;
       const hudSpeed = Math.round(speed);
-      const hudAlt = Math.round(altitude);
+      const hudAlt = altitudeActive ? Math.round(altitude) : -1;
       const hudHeading = Math.round(headingDeg);
       if (
         hudSpeed !== lastHudSpeed ||
         hudAlt !== lastHudAlt ||
+        altitudeActive !== lastHudAltActive ||
         hudHeading !== lastHudHeading ||
         Math.abs(pitchRad - lastHudPitch) >= 0.008 ||
         Math.abs(rollRad - lastHudRoll) >= 0.008
       ) {
         lastHudSpeed = hudSpeed;
         lastHudAlt = hudAlt;
+        lastHudAltActive = altitudeActive;
         lastHudHeading = hudHeading;
         lastHudPitch = pitchRad;
         lastHudRoll = rollRad;
-        drawHudCombiner(speed, altitude, headingDeg, pitchRad, rollRad);
+        drawHudCombiner(
+          speed,
+          altitude,
+          headingDeg,
+          pitchRad,
+          rollRad,
+          altitudeActive,
+        );
       }
     }
   };

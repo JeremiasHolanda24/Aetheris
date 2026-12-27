@@ -76,14 +76,14 @@ function buildPlainTextReport(results: BenchmarkStepResult[]): string {
   const baseLast = results[results.length - 1];
   const lines: string[] = [
     `Benchmark de Desempenho (${results.length} passos)`,
-    'Passo | FPS | Pior 1s | Travadas | Diff Base(1) | CPU (ms) | PoiUpd med/pior (ms) | PoiHUD med/pior (ms) | Save med/pior (ms) | Draws | Triangulos | Qualidade | dScale | PixelRatio | Canvas (px) | Sombras | FloraDens | FloraView',
+    'Passo | FPS | Pior 1s | Travadas | Diff Base(1) | CPU (ms) | FloraUpd med/pior (ms) | FloraInst | PoiUpd med/pior (ms) | PoiHUD med/pior (ms) | Save med/pior (ms) | Draws | Triangulos | Qualidade | dScale | PixelRatio | Canvas (px) | Sombras | FloraDens | FloraView',
   ];
 
   for (const r of results) {
     const diffStr =
       r.stepNumber === 1 ? '-' : formatSigned(r.avgFps - base1.avgFps, 1);
     lines.push(
-      `${r.stepNumber}. ${r.label} | ${r.avgFps.toFixed(1)} | ${r.worstFps.toFixed(1)} | ${r.hitches} | ${diffStr} | ${r.avgCpuMs.toFixed(1)} | ${r.poiUpdateAvgMs.toFixed(2)}/${r.poiUpdateWorstMs.toFixed(2)} | ${r.poiHudAvgMs.toFixed(2)}/${r.poiHudWorstMs.toFixed(2)} | ${r.autosaveAvgMs.toFixed(2)}/${r.autosaveWorstMs.toFixed(2)} | ${r.drawCalls} | ${r.triangles} | ${formatQualityState(r.qualityLevel, r.qualityPaused)} | ${r.descentScale.toFixed(2)} | ${r.pixelRatio.toFixed(2)} | ${r.canvasWidth}x${r.canvasHeight} | ${r.shadowMapEnabled ? 'Sim' : 'Nao'} | ${r.floraDensityRatio.toFixed(2)} | ${r.floraViewRatio.toFixed(2)}`,
+      `${r.stepNumber}. ${r.label} | ${r.avgFps.toFixed(1)} | ${r.worstFps.toFixed(1)} | ${r.hitches} | ${diffStr} | ${r.avgCpuMs.toFixed(1)} | ${r.floraUpdateAvgMs.toFixed(2)}/${r.floraUpdateWorstMs.toFixed(2)} | ${r.floraInstances} | ${r.poiUpdateAvgMs.toFixed(2)}/${r.poiUpdateWorstMs.toFixed(2)} | ${r.poiHudAvgMs.toFixed(2)}/${r.poiHudWorstMs.toFixed(2)} | ${r.autosaveAvgMs.toFixed(2)}/${r.autosaveWorstMs.toFixed(2)} | ${r.drawCalls} | ${r.triangles} | ${formatQualityState(r.qualityLevel, r.qualityPaused)} | ${r.descentScale.toFixed(2)} | ${r.pixelRatio.toFixed(2)} | ${r.canvasWidth}x${r.canvasHeight} | ${r.shadowMapEnabled ? 'Sim' : 'Nao'} | ${r.floraDensityRatio.toFixed(2)} | ${r.floraViewRatio.toFixed(2)}`,
     );
   }
 
@@ -905,6 +905,12 @@ export const BenchmarkOverlay: React.FC<BenchmarkOverlayProps> = React.memo(
                     CPU (ms)
                   </th>
                   <th className="py-1.5 px-2 font-medium text-right whitespace-nowrap">
+                    FloraUpd (méd/pior)
+                  </th>
+                  <th className="py-1.5 px-2 font-medium text-right whitespace-nowrap">
+                    FloraInst
+                  </th>
+                  <th className="py-1.5 px-2 font-medium text-right whitespace-nowrap">
                     PoiUpd (méd/pior)
                   </th>
                   <th className="py-1.5 px-2 font-medium text-right whitespace-nowrap">
@@ -981,6 +987,12 @@ export const BenchmarkOverlay: React.FC<BenchmarkOverlayProps> = React.memo(
                       </td>
                       <td className="py-1.5 px-2 text-right text-amber-300 whitespace-nowrap">
                         {r.avgCpuMs.toFixed(1)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-emerald-200 whitespace-nowrap">
+                        {r.floraUpdateAvgMs.toFixed(2)}/{r.floraUpdateWorstMs.toFixed(2)}
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-emerald-200 whitespace-nowrap">
+                        {r.floraInstances}
                       </td>
                       <td className="py-1.5 px-2 text-right text-cyan-200 whitespace-nowrap">
                         {r.poiUpdateAvgMs.toFixed(2)}/{r.poiUpdateWorstMs.toFixed(2)}

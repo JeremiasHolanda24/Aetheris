@@ -1,6 +1,7 @@
 import {
   BenchmarkProgress,
   BenchmarkStepResult,
+  CameraMode,
   CharacterCameraMode,
   CollectHudState,
   DEFAULT_DIAGNOSTICS,
@@ -151,6 +152,18 @@ export const BENCHMARK_STEPS: BenchmarkStepDef[] = [
     flags: { ...DEFAULT_DIAGNOSTICS, noPoiEffects: true },
   },
   {
+    key: 'noStation',
+    label: 'Sem estação espacial',
+    bannerLabel: 'Sem estação',
+    flags: { ...DEFAULT_DIAGNOSTICS, noStation: true },
+  },
+  {
+    key: 'noDustFx',
+    label: 'Sem poeira e faíscas',
+    bannerLabel: 'Sem poeira/FX',
+    flags: { ...DEFAULT_DIAGNOSTICS, noDustFx: true },
+  },
+  {
     key: 'noFuelHullBars',
     label: 'Sem barras de combustível e casco',
     bannerLabel: 'Sem barras comb/casco',
@@ -164,7 +177,7 @@ export const BENCHMARK_STEPS: BenchmarkStepDef[] = [
   },
   {
     key: 'base2',
-    label: 'Base (23)',
+    label: 'Base (final)',
     bannerLabel: 'Base',
     flags: { ...DEFAULT_DIAGNOSTICS },
   },
@@ -275,6 +288,7 @@ export interface FlightEngineCallbacks {
     turboExhausted: boolean,
     fps: number,
     playerMode: PlayerMode,
+    altitudeActive?: boolean,
   ) => void;
   onFuelHullFrame?: (
     fuel: number,
@@ -284,6 +298,7 @@ export interface FlightEngineCallbacks {
     reserveMode: boolean,
   ) => void;
   onCharacterCameraChange?: (mode: CharacterCameraMode) => void;
+  onCameraModeChange?: (mode: CameraMode) => void;
   onIndicatorFrame?: (indicator: OffScreenIndicatorState) => void;
   onShipIndicatorFrame?: (indicator: OffScreenIndicatorState) => void;
   onStationIndicatorFrame?: (indicator: StationIndicatorState) => void;

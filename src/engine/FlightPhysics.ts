@@ -8,7 +8,6 @@ import {
   IMPACT_MAX_DAMAGE,
   IMPACT_MIN_SPEED,
   PlayerUpgrades,
-  RESERVE_THRUST_FACTOR,
 } from './economy';
 import { FloraManager, TreeCollider } from './FloraManager';
 import { FlightInputSample } from './InputController';
@@ -116,6 +115,8 @@ export class FlightPhysics {
   public shipAltitude = 12;
   public atmospherePct = 100;
   public inSpace = false;
+  public inMoonZone = false;
+  public altitudeActive = true;
   public reentryIntensity = 0;
   public turboCharge = 1.0;
   public turboExhausted = false;
@@ -238,6 +239,9 @@ export class FlightPhysics {
     this.turboExhausted = false;
     this.turboRechargeDelay = 0;
 
+    this.inSpace = false;
+    this.inMoonZone = false;
+    this.altitudeActive = true;
     this.landing.forceLanded(_radialUp, planetManager);
     this.shipModel.setGearExtension(this.landing.gearT);
     this.shipModel.updateCockpit(
@@ -252,6 +256,9 @@ export class FlightPhysics {
       0,
       0,
       0,
+      undefined,
+      undefined,
+      true,
     );
 
     outUp.copy(_surfNormal);
@@ -305,6 +312,8 @@ export class FlightPhysics {
     this.turboExhausted = false;
     this.turboRechargeDelay = 0;
     this.inSpace = true;
+    this.inMoonZone = false;
+    this.altitudeActive = false;
     this.atmospherePct = 0;
     this.shipAltitude = GEAR_REST_HEIGHT;
 
@@ -329,6 +338,9 @@ export class FlightPhysics {
       0,
       0,
       0,
+      undefined,
+      undefined,
+      false,
     );
 
     outUp.copy(_surfNormal);
@@ -409,6 +421,9 @@ export class FlightPhysics {
     this.reentryIntensity = 0;
     this.impactCooldown = 0.8;
 
+    this.inSpace = body === 'moon';
+    this.inMoonZone = body === 'moon';
+    this.altitudeActive = true;
     this.landing.forceLanded(dir, planetManager, body);
     this.shipModel.setGearExtension(this.landing.gearT);
     this.shipModel.updateCockpit(
@@ -423,6 +438,9 @@ export class FlightPhysics {
       0,
       0,
       0,
+      undefined,
+      undefined,
+      true,
     );
 
     outUp.copy(_surfNormal);
@@ -463,6 +481,9 @@ export class FlightPhysics {
     this.turboExhausted = false;
     this.turboRechargeDelay = 0;
 
+    this.inSpace = true;
+    this.inMoonZone = false;
+    this.altitudeActive = false;
     this.landing.forceFlying();
     this.shipModel.setGearExtension(0);
     this.shipModel.updateCockpit(
@@ -477,6 +498,9 @@ export class FlightPhysics {
       0,
       0,
       0,
+      undefined,
+      undefined,
+      false,
     );
 
     _shipForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
@@ -511,6 +535,8 @@ export class FlightPhysics {
     this.turboRechargeDelay = 0;
     this.shipAltitude = startAltitude;
     this.inSpace = startAltitude > atmosphereHeight;
+    this.inMoonZone = false;
+    this.altitudeActive = !this.inSpace;
     this.atmospherePct = Math.round(
       (1 - THREE.MathUtils.smoothstep(startAltitude, 0, atmosphereHeight)) * 100,
     );
@@ -537,6 +563,8 @@ export class FlightPhysics {
       disableHorizonLeveling?: boolean;
       autopilotMaxSpeed?: number;
       reserveMode?: boolean;
+      fuelRatio?: number;
+      hullRatio?: number;
     },
   ): PhysicsStepResult {
     const {
@@ -556,6 +584,8 @@ export class FlightPhysics {
       cameraMode,
       disableHorizonLeveling,
       reserveMode = false,
+      fuelRatio,
+      hullRatio = 1,
     } = params;
     const { rotationSpeed, thrustForce, maxSpeed, drag } = ship;
     const { planetRadius, atmosphereHeight } = planet;
@@ -570,13 +600,22 @@ export class FlightPhysics {
     const pitchInput = inputs.pitch;
     const thrustInput = inputs.thrust;
 
+    const hasTurboFuel =
+      fuelRatio !== undefined ? fuelRatio > 0.001 : !reserveMode;
     const wantsBoost =
+      hasTurboFuel &&
       !reserveMode &&
       inputs.isBoosting &&
       thrustInput > 0.05 &&
       !this.landing.isControlling;
     let effectiveBoosting = false;
-    if (wantsBoost && !this.turboExhausted && this.turboCharge > 0.001) {
+    if (fuelRatio !== undefined) {
+      const clampedFuel = THREE.MathUtils.clamp(fuelRatio, 0, 1);
+      this.turboCharge = clampedFuel;
+      this.turboExhausted = !hasTurboFuel;
+      this.turboRechargeDelay = 0;
+      effectiveBoosting = wantsBoost;
+    } else if (wantsBoost && !this.turboExhausted && this.turboCharge > 0.001) {
       effectiveBoosting = true;
       this.turboCharge = Math.max(
         0,
@@ -599,7 +638,8 @@ export class FlightPhysics {
     }
 
     const boostMult = effectiveBoosting ? 1.85 : 1.0;
-    const reserveScale = reserveMode ? RESERVE_THRUST_FACTOR : 1.0;
+    // Fuel powers the turbo only; normal flight always retains full thrust and speed
+    const reserveScale = 1.0;
 
     // Radial normal & atmosphere ratio
     _radialUp.copy(this.shipRoot.position).normalize();
@@ -682,35 +722,57 @@ export class FlightPhysics {
       this.shipQuat.normalize();
       this.shipRoot.quaternion.copy(this.shipQuat);
 
-      // Thrust & Drag (1x inside atmosphere, smoothly scaled to planetRadius / 180 in vacuum)
-      const spaceScale = planetRadius / 180;
-      const vacuumMult = THREE.MathUtils.lerp(spaceScale, 1, atmoRatio);
+      // Moon proximity zone (share 100 m/s planetary cap while inside atmosphere or near the moon)
+      const { center: moonCenter, radius: moonRadius, moonVelocity } =
+        planetManager.getMoonState();
+      const moonAlt = this.shipRoot.position.distanceTo(moonCenter) - moonRadius;
+      const moonZoneRatio =
+        1 - THREE.MathUtils.smoothstep(moonAlt, 0, 90);
+      const inBodyZone = Math.max(atmoRatio, moonZoneRatio);
 
-      _shipForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
-      if (Math.abs(thrustInput) > 0.01) {
-        this.velocity.addScaledVector(
-          _shipForward,
-          thrustInput *
-            thrustForce *
-            engineMult *
-            vacuumMult *
-            boostMult *
-            reserveScale *
-            dt,
-        );
-      }
-
-      let effectiveMax =
-        maxSpeed *
-        engineMult *
-        vacuumMult *
-        (effectiveBoosting ? 1.45 : 1.0) *
-        (reserveMode ? 0.45 : 1.0);
+      // Speed limits: 100 m/s inside planets/moons, 300 m/s in space, 400 m/s with turbo in space
+      const PLANET_MAX_SPEED = 100;
+      const SPACE_MAX_SPEED = 300;
+      const SPACE_TURBO_MAX_SPEED = 400;
+      const spaceTargetMax = effectiveBoosting
+        ? SPACE_TURBO_MAX_SPEED
+        : SPACE_MAX_SPEED;
+      let effectiveMax = THREE.MathUtils.lerp(
+        spaceTargetMax,
+        PLANET_MAX_SPEED,
+        inBodyZone,
+      );
       if (params.autopilotMaxSpeed !== undefined) {
         effectiveMax = Math.min(effectiveMax, params.autopilotMaxSpeed);
       }
-      if (this.velocity.length() > effectiveMax) {
-        this.velocity.setLength(effectiveMax);
+
+      // Forward thrust or true velocity-opposing brake (never accelerates backward)
+      _shipForward.set(0, 0, -1).applyQuaternion(this.shipQuat);
+      if (thrustInput < -0.05) {
+        const speedNow = this.velocity.length();
+        if (speedNow > 0.001) {
+          const brakeStrength = Math.abs(thrustInput);
+          const decel = (inBodyZone > 0.25 ? 160 : 260) * brakeStrength * dt;
+          const expDamp = Math.exp(-3.4 * brakeStrength * dt);
+          const nextSpeed = Math.max(
+            0,
+            Math.min(speedNow - decel, speedNow * expDamp),
+          );
+          if (nextSpeed <= 0.35) {
+            this.velocity.set(0, 0, 0);
+          } else {
+            this.velocity.multiplyScalar(nextSpeed / speedNow);
+          }
+        }
+      } else if (thrustInput > 0.01) {
+        const accelBase = THREE.MathUtils.lerp(145, 115, inBodyZone);
+        const thrustRatio = Math.max(0.25, thrustForce / 34);
+        const accelMult =
+          (effectiveBoosting ? 1.5 : 1.0) * engineMult * reserveScale;
+        this.velocity.addScaledVector(
+          _shipForward,
+          thrustInput * accelBase * thrustRatio * accelMult * dt,
+        );
       }
 
       const effectiveDrag = THREE.MathUtils.lerp(0.994, drag, atmoRatio);
@@ -719,6 +781,13 @@ export class FlightPhysics {
         dt * 60,
       );
       this.velocity.multiplyScalar(dragFactor);
+
+      const speedAfterDrag = this.velocity.length();
+      if (speedAfterDrag > effectiveMax) {
+        // Bleed smoothly when entering atmosphere or dropping turbo; clamp tightly while under thrust
+        const bleedSpeed = Math.max(effectiveMax, speedAfterDrag - 200 * dt);
+        this.velocity.setLength(bleedSpeed);
+      }
       this.shipRoot.position.addScaledVector(this.velocity, dt);
 
       // Spherical Terrain Collision Floor
@@ -740,8 +809,6 @@ export class FlightPhysics {
       }
 
       // Moon Collision Sphere
-      const { center: moonCenter, radius: moonRadius, moonVelocity } =
-        planetManager.getMoonState();
       _moonToShip.subVectors(this.shipRoot.position, moonCenter);
       const moonDist = _moonToShip.length();
       const minMoonR = moonRadius + 3.8;
@@ -1091,6 +1158,12 @@ export class FlightPhysics {
       this.shipAltitude = Math.max(0.5, moonClosest ? curMoonAlt : curPlanetAlt);
     }
 
+    this.inMoonZone = curMoonAlt <= 90 || this.landing.landedBody === 'moon';
+    this.altitudeActive =
+      (!this.inSpace || this.inMoonZone) &&
+      !stationBayShadow &&
+      this.landing.landedBody !== 'station';
+
     // Spherical / Station Bay Ground Contact Shadow (fallback for mobile/software GPUs without shadowMap)
     const showShadow =
       !this.forceHideHoverShadow && !shadowMapEnabled && this.shipAltitude < 32;
@@ -1269,6 +1342,9 @@ export class FlightPhysics {
       cockpitRollRad,
       cockpitHeadingDeg,
       targetBearingDeg,
+      fuelRatio ?? this.turboCharge,
+      hullRatio,
+      this.altitudeActive,
     );
 
     let impactDamage = 0;

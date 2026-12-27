@@ -20,6 +20,8 @@ export interface TreeCollider {
   ny: number;
   nz: number;
   height: number;
+  radius: number;
+  isRock: boolean;
 }
 
 export interface FloraHarvestQuery {
@@ -369,6 +371,54 @@ export const BIOME_FLORA_TABLE: Record<BiomeId, BiomeFloraProfile> = {
     density: 0.15,
     foliageHex: 0x4aad43,
     entries: [{ species: 'palm', weight: 100, minT: 0.55 }],
+  },
+  plains: {
+    density: 0.45,
+    foliageHex: 0x92ad4c,
+    entries: [
+      { species: 'shrub', weight: 45 },
+      { species: 'broadleaf', weight: 30 },
+      { species: 'rock', weight: 25 },
+    ],
+  },
+  meadow: {
+    density: 0.85,
+    foliageHex: 0x72c84e,
+    entries: [
+      { species: 'shrub', weight: 40 },
+      { species: 'broadleaf', weight: 35 },
+      { species: 'mushroom', weight: 18 },
+      { species: 'rock', weight: 7 },
+    ],
+  },
+  rocky: {
+    density: 0.55,
+    foliageHex: 0x62705a,
+    entries: [
+      { species: 'rock', weight: 80 },
+      { species: 'shrub', weight: 20 },
+    ],
+  },
+  ravine: {
+    density: 0.35,
+    foliageHex: 0x4b5c49,
+    entries: [
+      { species: 'rock', weight: 85 },
+      { species: 'shrub', weight: 15 },
+    ],
+  },
+  cave: {
+    density: 0.3,
+    foliageHex: 0x4e5566,
+    entries: [
+      { species: 'rock', weight: 65 },
+      { species: 'mushroom', weight: 35 },
+    ],
+  },
+  river: {
+    density: 0,
+    foliageHex: 0x199eb4,
+    entries: [],
   },
   ocean: {
     density: 0,

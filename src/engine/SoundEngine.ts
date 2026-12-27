@@ -6,26 +6,27 @@ const ATMOSPHERE_ENTRY_AUDIO_URL = `${import.meta.env.BASE_URL}assets/audio/Spac
 // Propulsores da nave e jetpack (valores agrupados para ajuste fino)
 const THRUSTER_NOISE_SCALE = 1.33;          // antes: 0.95 (original: 1.9)
 const THRUSTER_SUB_SHIP = 0.32;             // antes: 0.22 (original: 0.42)
-const THRUSTER_SUB_JETPACK = 0.16;          // antes: 0.10 (original: 0.22)
+const THRUSTER_SUB_JETPACK = 0.10;          // mais suave (antes: 0.16)
 const THRUSTER_SHIP_BASE_GAIN = 0.0225;     // antes: 0.015 (original: 0.03)
 const THRUSTER_SHIP_THRUST_GAIN = 0.0825;   // antes: 0.055 (original: 0.11)
 const THRUSTER_SHIP_BOOST_GAIN = 0.045;     // antes: 0.03 (original: 0.06)
 const THRUSTER_SHIP_MAX_GAIN = 0.15;        // antes: 0.10 (original: 0.20)
-const THRUSTER_JETPACK_BASE_GAIN = 0.018;   // antes: 0.0115 (original: 0.025)
-const THRUSTER_JETPACK_THRUST_GAIN = 0.064; // antes: 0.04125 (original: 0.09)
-const THRUSTER_JETPACK_MAX_GAIN = 0.085;    // antes: 0.055 (original: 0.12)
+const THRUSTER_JETPACK_BASE_GAIN = 0.011;   // mais suave (antes: 0.018)
+const THRUSTER_JETPACK_THRUST_GAIN = 0.038; // mais suave (antes: 0.064)
+const THRUSTER_JETPACK_MAX_GAIN = 0.052;    // mais suave (antes: 0.085)
 const THRUSTER_Q_SHIP = 1.4;                // antes: 1.0 (original: 1.8)
-const THRUSTER_Q_JETPACK = 1.6;             // antes: 1.2 (original: 2.2)
+const THRUSTER_Q_JETPACK = 0.7;             // sem pico ressonante (antes: 1.6)
 
 // Camada de médios: alto-falantes de celular reproduzem mal graves (<150 Hz),
 // então o "jato" audível vem desta faixa. Ganho relativo ao ganho principal.
 const THRUSTER_MID_CENTER_SHIP = 700;       // Hz (sobe um pouco com a potência)
-const THRUSTER_MID_CENTER_JETPACK = 1100;   // Hz
-const THRUSTER_MID_SPAN = 500;              // Hz somados em potência máxima
+const THRUSTER_MID_CENTER_JETPACK = 680;    // Hz (mais grave e suave; antes: 1100)
+const THRUSTER_MID_SPAN = 500;              // Hz somados em potência máxima (nave)
+const THRUSTER_MID_SPAN_JETPACK = 260;      // Hz somados em potência máxima (jetpack)
 const THRUSTER_MID_Q_SHIP = 0.8;
-const THRUSTER_MID_Q_JETPACK = 0.9;
+const THRUSTER_MID_Q_JETPACK = 0.65;
 const THRUSTER_MID_GAIN_SHIP = 1.0;
-const THRUSTER_MID_GAIN_JETPACK = 1.1;
+const THRUSTER_MID_GAIN_JETPACK = 0.45;     // menos chiado (antes: 1.1)
 
 // Barramento próprio dos propulsores (fora do compressor geral) com limitador leve.
 const THRUSTER_BUS_LIMITER_THRESHOLD = -10; // dB
@@ -50,6 +51,7 @@ export class SoundEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
   private compressor: DynamicsCompressorNode | null = null;
+  private safetyLimiter: DynamicsCompressorNode | null = null;
 
   private laserBuffer: AudioBuffer | null = null;
   private reentryBuffer: AudioBuffer | null = null;
@@ -89,6 +91,8 @@ export class SoundEngine {
   private lastThrustPower = 0;
   private lastIsBoosting = false;
   private lastIsJetpack = false;
+  private thrusterStopping = false;
+  private thrusterStopAt = 0;
   private muted = false;
   private paused = false;
   private disposed = false;
@@ -123,11 +127,21 @@ export class SoundEngine {
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : 0.9;
 
+      // Limitador final de segurança: impede clipping digital ("papoco") quando
+      // thrusterPostGain (3x–4.5x) soma com passos, impactos ou reentrada.
+      this.safetyLimiter = this.ctx.createDynamicsCompressor();
+      this.safetyLimiter.threshold.value = -2;
+      this.safetyLimiter.knee.value = 6;
+      this.safetyLimiter.ratio.value = 12;
+      this.safetyLimiter.attack.value = 0.002;
+      this.safetyLimiter.release.value = 0.12;
+
       this.duckGain = this.ctx.createGain();
       this.duckGain.gain.value = 1;
       this.compressor.connect(this.duckGain);
       this.duckGain.connect(this.masterGain);
-      this.masterGain.connect(this.ctx.destination);
+      this.masterGain.connect(this.safetyLimiter);
+      this.safetyLimiter.connect(this.ctx.destination);
 
       // Reentrada: barramento próprio, fora do compressor geral, para não ser comprimida.
       this.reentryBus = this.ctx.createGain();
@@ -185,11 +199,14 @@ export class SoundEngine {
 
   private applyThrusterPostGain(isJetpack: boolean): void {
     if (!this.ctx || !this.thrusterPostGain) return;
+    const now = this.ctx.currentTime;
     const volScale = isJetpack ? this.jetpackVolume : this.thrusterVolume;
-    this.thrusterPostGain.gain.setTargetAtTime(
+    const param = this.thrusterPostGain.gain;
+    param.cancelScheduledValues(now);
+    param.setTargetAtTime(
       Math.max(0, volScale * THRUSTER_OUTPUT_BASE),
-      this.ctx.currentTime,
-      0.03,
+      now,
+      0.035,
     );
   }
 
@@ -300,21 +317,21 @@ export class SoundEngine {
 
     const lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
-    lowpass.frequency.value = isJetpack ? 480 + p * 720 : 260 + p * 540;
+    lowpass.frequency.value = isJetpack ? 340 + p * 420 : 260 + p * 540;
     lowpass.Q.value = isJetpack ? THRUSTER_Q_JETPACK : THRUSTER_Q_SHIP;
 
     const midFilter = ctx.createBiquadFilter();
     midFilter.type = 'bandpass';
     midFilter.frequency.value =
       (isJetpack ? THRUSTER_MID_CENTER_JETPACK : THRUSTER_MID_CENTER_SHIP) +
-      p * THRUSTER_MID_SPAN;
+      p * (isJetpack ? THRUSTER_MID_SPAN_JETPACK : THRUSTER_MID_SPAN);
     midFilter.Q.value = isJetpack ? THRUSTER_MID_Q_JETPACK : THRUSTER_MID_Q_SHIP;
     const midGain = ctx.createGain();
     midGain.gain.value = isJetpack ? THRUSTER_MID_GAIN_JETPACK : THRUSTER_MID_GAIN_SHIP;
 
     const osc = ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.value = isJetpack ? 105 + p * 65 : 50 + p * 46;
+    osc.type = isJetpack ? 'sine' : 'triangle';
+    osc.frequency.value = isJetpack ? 82 + p * 44 : 50 + p * 46;
     const subGain = ctx.createGain();
     subGain.gain.value = isJetpack ? THRUSTER_SUB_JETPACK : THRUSTER_SUB_SHIP;
 
@@ -415,23 +432,44 @@ export class SoundEngine {
 
   private getThrusterNoiseBuffer(ctx: AudioContext): AudioBuffer {
     if (this.thrusterNoiseBuffer) return this.thrusterNoiseBuffer;
-    const length = Math.max(1, Math.floor(ctx.sampleRate * 1.5));
-    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
-    const data = buffer.getChannelData(0);
-    // Warm pink-ish filtered noise for smooth rocket/jetpack roar without harsh hiss
+    const length = Math.max(1, Math.floor(ctx.sampleRate * 4.0));
+    const fadeLen = Math.min(Math.floor(length * 0.15), Math.floor(ctx.sampleRate * 0.4));
+    const warmup = 2048;
+    const rawLen = length + fadeLen;
+    const raw = new Float32Array(rawLen);
+    // Warm pink-ish filtered noise with DC blocker and warmup so energy is completely uniform
     let b0 = 0;
     let b1 = 0;
     let b2 = 0;
-    for (let i = 0; i < length; i++) {
+    let prevPink = 0;
+    let dcOut = 0;
+    for (let i = -warmup; i < rawLen; i++) {
       const white = Math.random() * 2 - 1;
       b0 = 0.997 * b0 + white * 0.029;
       b1 = 0.985 * b1 + white * 0.032;
       b2 = 0.950 * b2 + white * 0.048;
-      data[i] = Math.max(
-        -1,
-        Math.min(1, (b0 + b1 + b2 + white * 0.08) * THRUSTER_NOISE_SCALE),
-      );
+      const pink = b0 + b1 + b2 + white * 0.08;
+      dcOut = pink - prevPink + 0.997 * dcOut;
+      prevPink = pink;
+      if (i >= 0) {
+        raw[i] = Math.max(-1, Math.min(1, dcOut * THRUSTER_NOISE_SCALE));
+      }
     }
+
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    // Equal-power cosine crossfade from tail back into head with NO edge zeroing:
+    // data[length - 1] = raw[length - 1] wraps directly into data[0] = raw[length] (zero dip/click)
+    for (let i = 0; i < fadeLen; i++) {
+      const t = i / fadeLen;
+      const wIn = Math.sin(t * Math.PI * 0.5);
+      const wOut = Math.cos(t * Math.PI * 0.5);
+      data[i] = Math.max(-1, Math.min(1, raw[i] * wIn + raw[length + i] * wOut));
+    }
+    for (let i = fadeLen; i < length; i++) {
+      data[i] = raw[i];
+    }
+
     this.thrusterNoiseBuffer = buffer;
     return buffer;
   }
@@ -1313,12 +1351,12 @@ export class SoundEngine {
 
       const filter = this.ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(isJetpack ? 520 : 280, now);
+      filter.frequency.setValueAtTime(isJetpack ? 360 : 280, now);
       filter.Q.value = isJetpack ? THRUSTER_Q_JETPACK : THRUSTER_Q_SHIP;
 
       const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(isJetpack ? 110 : 54, now);
+      osc.type = isJetpack ? 'sine' : 'triangle';
+      osc.frequency.setValueAtTime(isJetpack ? 86 : 54, now);
 
       const subGain = this.ctx.createGain();
       subGain.gain.setValueAtTime(
@@ -1340,8 +1378,9 @@ export class SoundEngine {
       );
 
       const master = this.ctx.createGain();
-      master.gain.setValueAtTime(0.0001, now);
-      master.gain.setTargetAtTime(targetVol, now, 0.07);
+      master.gain.setValueAtTime(0, now);
+      master.gain.linearRampToValueAtTime(0.0001, now + 0.006);
+      master.gain.setTargetAtTime(targetVol, now + 0.006, isJetpack ? 0.095 : 0.09);
 
       noiseSrc.connect(filter);
       filter.connect(master);
@@ -1362,6 +1401,8 @@ export class SoundEngine {
       this.thrusterGain = master;
       this.thrusterMidFilter = midFilter;
       this.thrusterMidGain = midGain;
+      this.thrusterStopping = false;
+      this.thrusterStopAt = 0;
     }
 
     if (
@@ -1371,51 +1412,78 @@ export class SoundEngine {
       this.thrusterSubGain
     ) {
       const targetCut = isJetpack
-        ? 480 + p * 720
+        ? 340 + p * 420
         : 260 + p * 540 + (isBoosting ? 380 : 0);
       const targetOsc = isJetpack
-        ? 105 + p * 65
+        ? 82 + p * 44
         : 50 + p * 46 + (isBoosting ? 34 : 0);
+
+      const desiredOscType: OscillatorType = isJetpack ? 'sine' : 'triangle';
+      if (this.thrusterOsc.type !== desiredOscType) {
+        this.thrusterOsc.type = desiredOscType;
+      }
 
       if (this.activeTestKind === null) {
         this.applyThrusterPostGain(isJetpack);
       }
-      this.thrusterGain.gain.setTargetAtTime(targetVol, now, active ? 0.07 : 0.12);
-      this.thrusterFilter.frequency.setTargetAtTime(targetCut, now, 0.08);
+
+      const gainParam = this.thrusterGain.gain;
+      if (active) {
+        const attackTau = isJetpack ? 0.095 : 0.09;
+        if (this.thrusterStopping) {
+          // Cancel pending fade-out smoothly instead of stacking conflicting ramps
+          gainParam.cancelScheduledValues(now);
+          gainParam.setTargetAtTime(targetVol, now, attackTau);
+          this.thrusterStopping = false;
+          this.thrusterStopAt = 0;
+        } else {
+          gainParam.setTargetAtTime(targetVol, now, isJetpack ? 0.095 : 0.09);
+        }
+      } else {
+        if (!this.thrusterStopping) {
+          // Pure exponential decay from the real audio-thread value to ~-75 dB before disconnect
+          gainParam.cancelScheduledValues(now);
+          gainParam.setTargetAtTime(0, now, isJetpack ? 0.045 : 0.08);
+          this.thrusterStopping = true;
+          this.thrusterStopAt = now + (isJetpack ? 0.36 : 0.55);
+        } else if (now >= this.thrusterStopAt) {
+          this.stopThrusterNodes();
+          return;
+        }
+      }
+
+      const filterTau = isJetpack ? 0.08 : 0.11;
+      this.thrusterFilter.frequency.setTargetAtTime(targetCut, now, filterTau);
       this.thrusterFilter.Q.setTargetAtTime(
         isJetpack ? THRUSTER_Q_JETPACK : THRUSTER_Q_SHIP,
         now,
-        0.08,
+        filterTau,
       );
-      this.thrusterOsc.frequency.setTargetAtTime(targetOsc, now, 0.08);
+      this.thrusterOsc.frequency.setTargetAtTime(targetOsc, now, filterTau);
       if (this.thrusterMidFilter && this.thrusterMidGain) {
         this.thrusterMidFilter.frequency.setTargetAtTime(
           (isJetpack ? THRUSTER_MID_CENTER_JETPACK : THRUSTER_MID_CENTER_SHIP) +
-            p * THRUSTER_MID_SPAN +
+            p * (isJetpack ? THRUSTER_MID_SPAN_JETPACK : THRUSTER_MID_SPAN) +
             (isBoosting ? 250 : 0),
           now,
-          0.08,
+          filterTau,
         );
         this.thrusterMidFilter.Q.setTargetAtTime(
           isJetpack ? THRUSTER_MID_Q_JETPACK : THRUSTER_MID_Q_SHIP,
           now,
-          0.08,
+          filterTau,
         );
         this.thrusterMidGain.gain.setTargetAtTime(
           isJetpack ? THRUSTER_MID_GAIN_JETPACK : THRUSTER_MID_GAIN_SHIP,
           now,
-          0.08,
+          filterTau,
         );
       }
       this.thrusterSubGain.gain.setTargetAtTime(
         isJetpack ? THRUSTER_SUB_JETPACK : THRUSTER_SUB_SHIP,
         now,
-        0.08,
+        filterTau,
       );
-
-      if (!active && this.thrusterGain.gain.value < 0.004) {
-        this.stopThrusterNodes();
-      }
     }
   }
 
@@ -1458,6 +1526,8 @@ export class SoundEngine {
       this.thrusterGain.disconnect();
       this.thrusterGain = null;
     }
+    this.thrusterStopping = false;
+    this.thrusterStopAt = 0;
   }
 
   public dispose(): void {
@@ -1519,6 +1589,10 @@ export class SoundEngine {
     if (this.masterGain) {
       this.masterGain.disconnect();
       this.masterGain = null;
+    }
+    if (this.safetyLimiter) {
+      this.safetyLimiter.disconnect();
+      this.safetyLimiter = null;
     }
     if (this.ctx) {
       void this.ctx.close();

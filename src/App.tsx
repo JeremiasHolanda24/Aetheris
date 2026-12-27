@@ -71,6 +71,7 @@ const SAVE_DEBOUNCE_MS = 300;
 const INITIAL_TELEMETRY: TelemetrySnapshot = {
   speed: 0,
   altitude: 10,
+  altitudeActive: true,
   headingDeg: 0,
   inSpace: false,
   atmospherePct: 100,
@@ -108,6 +109,7 @@ const INITIAL_TELEMETRY: TelemetrySnapshot = {
   },
   landingState: 'flying',
   canLand: false,
+  canBoardShip: false,
   landHint: '',
   collectAvailable: false,
   collectLabel: '',
@@ -372,6 +374,7 @@ export default function App() {
         turboExhausted,
         fps,
         playerMode,
+        altitudeActive,
       ) =>
         telemetryHeaderRef.current?.updateFastTelemetry(
           speed,
@@ -383,6 +386,7 @@ export default function App() {
           turboExhausted,
           fps,
           playerMode,
+          altitudeActive,
         ),
       onFuelHullFrame: (fuel, maxFuel, hull, maxHull, reserveMode) =>
         telemetryHeaderRef.current?.updateFuelHull(
@@ -465,6 +469,11 @@ export default function App() {
           prev.characterCamera === mode
             ? prev
             : { ...prev, characterCamera: mode },
+        );
+      },
+      onCameraModeChange: (mode) => {
+        setConfig((prev) =>
+          prev.cameraMode === mode ? prev : { ...prev, cameraMode: mode },
         );
       },
       onBenchmarkProgress: (prog) => setBenchmarkProgress(prog),
@@ -893,11 +902,12 @@ export default function App() {
     engineRef.current?.toggleLanding();
   }, []);
 
+  const handleExitShip = useCallback(() => {
+    engineRef.current?.exitShip();
+  }, []);
+
   const handleToggleCharacterCamera = useCallback(() => {
-    setConfig((prev) => ({
-      ...prev,
-      characterCamera: prev.characterCamera === 'third' ? 'first' : 'third',
-    }));
+    engineRef.current?.toggleCharacterCamera();
   }, []);
 
   const handleToggleJetpack = useCallback(() => {
@@ -1125,6 +1135,7 @@ export default function App() {
         <MobileControls
           visible={!titleScreenOpen && isTouchDevice && !benchmarkActive && !storeOpen}
           playerMode={telemetry.playerMode}
+          cameraMode={config.cameraMode}
           characterCamera={config.characterCamera}
           scannerMode={scannerMode}
           jetpackEnabled={telemetry.jetpackEnabled}
@@ -1132,6 +1143,7 @@ export default function App() {
           targetLocked={targetLocked}
           landingState={telemetry.landingState}
           canLand={telemetry.canLand}
+          canBoardShip={telemetry.canBoardShip}
           collectAvailable={telemetry.collectAvailable}
           collectLabel={telemetry.collectLabel}
           nearStationInteract={telemetry.nearStationInteract}
@@ -1144,9 +1156,7 @@ export default function App() {
             !benchmarkActive
           }
           portraitDismissed={portraitDismissed}
-          showSettingsFallback={
-            !titleScreenOpen && hideTopHud && !dockOpen && !benchmarkActive
-          }
+          showSettingsFallback={false}
           onInteractStation={handleInteractStation}
           onOpenDock={handleToggleDock}
           onDismissPortrait={handleDismissPortrait}
@@ -1154,6 +1164,7 @@ export default function App() {
           onToggleTargetLock={handleToggleTargetLock}
           onToggleScannerMode={handleToggleScannerMode}
           onToggleLanding={handleToggleLanding}
+          onExitShip={handleExitShip}
           onToggleCharacterCamera={handleToggleCharacterCamera}
           onToggleJetpack={handleToggleJetpack}
           onToggleDampeners={handleToggleDampeners}
@@ -1162,11 +1173,12 @@ export default function App() {
       </div>
 
       {!titleScreenOpen &&
-        !hideTopHud &&
         benchmarkProgress?.kind !== 'descent' && (
           <TelemetryHeader
             ref={telemetryHeaderRef}
             telemetry={telemetry}
+            cameraMode={config.cameraMode}
+            cockpitMinimalHud={hideTopHud}
             showFps={config.showFps}
             debugEnabled={debugEnabled}
             onToggleDebugMode={handleToggleDebugMode}
@@ -1189,6 +1201,7 @@ export default function App() {
             onToggleJetpack={handleToggleJetpack}
             onToggleDampeners={handleToggleDampeners}
             onToggleLanding={handleToggleLanding}
+            onExitShip={handleExitShip}
             onTriggerSonar={handleTriggerSonar}
           />
         )}

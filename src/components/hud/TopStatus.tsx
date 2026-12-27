@@ -19,6 +19,7 @@ export interface TopStatusHandle {
     turboCharge: number,
     turboExhausted: boolean,
     playerMode: TelemetrySnapshot['playerMode'],
+    altitudeActive?: boolean,
   ) => void;
 }
 
@@ -53,6 +54,8 @@ export const TopStatus = React.memo(
       const turboBarRef = useRef<HTMLDivElement | null>(null);
 
       const speedTextRef = useRef<HTMLElement | null>(null);
+      const altDotRef = useRef<HTMLSpanElement | null>(null);
+      const altWrapRef = useRef<HTMLSpanElement | null>(null);
       const altTextRef = useRef<HTMLElement | null>(null);
       const spaceSpanRef = useRef<HTMLSpanElement | null>(null);
       const atmoSpanRef = useRef<HTMLSpanElement | null>(null);
@@ -67,6 +70,7 @@ export const TopStatus = React.memo(
       const lastTurboTierRef = useRef<number>(-1);
       const lastSpeedNumRef = useRef<number>(-1);
       const lastAltNumRef = useRef<number>(-1);
+      const lastAltActiveRef = useRef<boolean | null>(null);
       const lastInSpaceRef = useRef<boolean | null>(null);
       const lastAtmoPctRef = useRef<number>(-1);
 
@@ -88,7 +92,7 @@ export const TopStatus = React.memo(
             fuelBarRef.current.style.width = `${fuelPct}%`;
           }
           if (fuelWrapRef.current) {
-            fuelWrapRef.current.title = `Combustível ${fuelPct}%`;
+            fuelWrapRef.current.title = `Combustível do turbo ${fuelPct}%`;
           }
         }
 
@@ -105,7 +109,7 @@ export const TopStatus = React.memo(
           if (fuelBarRef.current) fuelBarRef.current.style.backgroundColor = color;
           if (fuelWarnRef.current) {
             if (fuelTier === 2) {
-              fuelWarnRef.current.textContent = 'RES';
+              fuelWarnRef.current.textContent = 'VAZIO';
               fuelWarnRef.current.style.color = 'var(--hud-red-bright)';
               fuelWarnRef.current.style.display = 'inline';
             } else if (fuelTier === 1) {
@@ -177,6 +181,7 @@ export const TopStatus = React.memo(
           turboCharge,
           turboExhausted,
           playerMode,
+          altitudeActive = true,
         ) => {
           const speedRounded = Math.round(speed);
           if (speedRounded !== lastSpeedNumRef.current) {
@@ -186,11 +191,20 @@ export const TopStatus = React.memo(
             }
           }
 
-          const altRounded = Math.round(altitude);
-          if (altRounded !== lastAltNumRef.current) {
-            lastAltNumRef.current = altRounded;
-            if (altTextRef.current) {
-              altTextRef.current.textContent = String(altRounded);
+          if (altitudeActive !== lastAltActiveRef.current) {
+            lastAltActiveRef.current = altitudeActive;
+            const altDisplay = altitudeActive ? 'inline' : 'none';
+            if (altDotRef.current) altDotRef.current.style.display = altDisplay;
+            if (altWrapRef.current) altWrapRef.current.style.display = altDisplay;
+          }
+
+          if (altitudeActive) {
+            const altRounded = Math.round(altitude);
+            if (altRounded !== lastAltNumRef.current) {
+              lastAltNumRef.current = altRounded;
+              if (altTextRef.current) {
+                altTextRef.current.textContent = String(altRounded);
+              }
             }
           }
 
@@ -211,9 +225,9 @@ export const TopStatus = React.memo(
             }
           }
 
+          // The fuel bar directly tracks turbo fuel; only show the secondary flame indicator while actively boosting
           const showTurbo =
-            playerMode === 'ship' &&
-            (isBoosting || turboExhausted || turboCharge < 0.99);
+            playerMode === 'ship' && isBoosting && !turboExhausted && turboCharge > 0.001;
           if (showTurbo !== lastTurboVisibleRef.current) {
             lastTurboVisibleRef.current = showTurbo;
             if (turboWrapRef.current) {
@@ -338,10 +352,18 @@ export const TopStatus = React.memo(
               </strong>{' '}
               <span className="text-slate-400">m/s</span>
             </span>
-            <span className="text-slate-600" aria-hidden="true">
+            <span
+              ref={altDotRef}
+              className="text-slate-600"
+              aria-hidden="true"
+              style={{ display: telemetry.altitudeActive ? 'inline' : 'none' }}
+            >
               ·
             </span>
-            <span>
+            <span
+              ref={altWrapRef}
+              style={{ display: telemetry.altitudeActive ? 'inline' : 'none' }}
+            >
               <strong ref={altTextRef} className="text-slate-100 font-semibold">
                 {Math.round(telemetry.altitude)}
               </strong>{' '}

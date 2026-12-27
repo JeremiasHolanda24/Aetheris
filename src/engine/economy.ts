@@ -13,8 +13,8 @@ export const INVENTORY_CAPACITY = 40;
 
 export const MAX_FUEL = 100;
 export const MAX_HULL = 100;
-export const FUEL_BURN_THRUST_PER_SEC = 0.35;
-export const FUEL_BURN_BOOST_PER_SEC = 1.4;
+export const FUEL_BURN_THRUST_PER_SEC = 0;
+export const FUEL_BURN_BOOST_PER_SEC = 2.0;
 export const RESERVE_THRUST_FACTOR = 0.15;
 
 export const CRYSTAL_FUEL_REFILL = 25;

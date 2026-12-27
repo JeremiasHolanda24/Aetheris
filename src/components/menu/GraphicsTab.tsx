@@ -4,6 +4,8 @@ import { createDefaultConfig } from '../../settingsStorage';
 import {
   ATMOSPHERE_HEIGHT_MAX,
   ATMOSPHERE_HEIGHT_MIN,
+  PLANET_RADIUS_MAX,
+  PLANET_RADIUS_MIN,
   QualityLevel,
   SimulationConfig,
 } from '../../types/simulation';
@@ -122,9 +124,9 @@ export const GraphicsTab: React.FC<GraphicsTabProps> = ({
             id="planetRadius"
             label="Raio Planeta"
             value={config.planet.planetRadius}
-            min={100}
-            max={5000}
-            step={20}
+            min={PLANET_RADIUS_MIN}
+            max={PLANET_RADIUS_MAX}
+            step={100}
             unit="m"
             activeSliderId={activeSliderId}
             onStartDrag={onActiveSliderChange}
@@ -139,9 +141,9 @@ export const GraphicsTab: React.FC<GraphicsTabProps> = ({
             id="maxHeight"
             label="Altura Relevos"
             value={config.planet.maxHeight}
-            min={2}
-            max={28}
-            step={1}
+            min={10}
+            max={200}
+            step={5}
             unit="m"
             activeSliderId={activeSliderId}
             onStartDrag={onActiveSliderChange}

@@ -96,6 +96,7 @@ export interface FlightHudContext {
   fpsHistoryCount: number;
   framePhysSpeed: number;
   collectHudState: CollectHudState;
+  canBoardShip: boolean;
   nearStationInteract: boolean;
   stationInteractKiosk: StationKioskId;
   stationInteractLabel: string;
@@ -150,6 +151,7 @@ export class FlightHudEmitter {
   private lastTeleDampeners = true;
   private lastTeleLandingState: LandingState | '' = '';
   private lastTeleCanLand = false;
+  private lastTeleCanBoardShip = false;
   private lastTeleCollectAvail = false;
   private lastTeleCollectLabel = '';
   private lastTeleNearStation = false;
@@ -266,7 +268,13 @@ export class FlightHudEmitter {
       ctx.playerMode === 'ship'
     ) {
       const targetColor =
-        ctx.lockedTargetKind === 'drone' ? '#fb7185' : '#fbbf24';
+        ctx.lockedTargetKind === 'drone'
+          ? '#fb7185'
+          : ctx.lockedTargetKind === 'station'
+            ? '#38bdf8'
+            : ctx.lockedTargetKind === 'planet'
+              ? '#34d399'
+              : '#fbbf24';
       computeOffScreenIndicatorInto(
         ctx.cameraRig.camera,
         ctx.lockedTargetPos,
@@ -279,11 +287,24 @@ export class FlightHudEmitter {
       ctx.lockedTargetHudState.active = true;
       ctx.lockedTargetHudState.kind = ctx.lockedTargetKind;
       ctx.lockedTargetHudState.label =
-        ctx.lockedTargetKind === 'drone' ? 'Drone Guardião' : 'Beacon';
+        ctx.lockedTargetKind === 'drone'
+          ? 'Drone Guardião'
+          : ctx.lockedTargetKind === 'station'
+            ? 'Estação Aetheris-9'
+            : ctx.lockedTargetKind === 'planet'
+              ? 'Planeta'
+              : 'Beacon';
       ctx.lockedTargetHudState.x = this.lockedTargetScratch.x;
       ctx.lockedTargetHudState.y = this.lockedTargetScratch.y;
       ctx.lockedTargetHudState.onScreen = this.lockedTargetScratch.onScreen;
-      ctx.lockedTargetHudState.distance = this.lockedTargetScratch.distance;
+      ctx.lockedTargetHudState.distance =
+        ctx.lockedTargetKind === 'planet'
+          ? Math.max(
+              0,
+              this.lockedTargetScratch.distance -
+                ctx.config.planet.planetRadius,
+            )
+          : this.lockedTargetScratch.distance;
       ctx.lockedTargetHudState.angleDeg = this.lockedTargetScratch.angleDeg;
       ctx.callbacks.onLockedTargetFrame?.(ctx.lockedTargetHudState);
       this.lockedTargetHadActive = true;
@@ -692,6 +713,11 @@ export class FlightHudEmitter {
           : ctx.physics.shipAltitude;
       const fastInSpace = charOffPlanet ? true : ctx.physics.inSpace;
       const fastAtmoPct = charOffPlanet ? 0 : ctx.physics.atmospherePct;
+      const fastAltitudeActive =
+        ctx.playerMode === 'character'
+          ? ctx.character.activeBody === 'planet' ||
+            ctx.character.activeBody === 'moon'
+          : ctx.physics.altitudeActive;
       const fastFps = Math.round(1 / Math.max(ctx.avgFpsDt, 0.001));
 
       ctx.callbacks.onFastTelemetry?.(
@@ -704,6 +730,7 @@ export class FlightHudEmitter {
         ctx.physics.turboExhausted,
         fastFps,
         ctx.playerMode,
+        fastAltitudeActive,
       );
 
       const curLandingState = ctx.physics.landing.state;
@@ -735,6 +762,7 @@ export class FlightHudEmitter {
         ctx.character.dampenersEnabled !== this.lastTeleDampeners ||
         curLandingState !== this.lastTeleLandingState ||
         curCanLand !== this.lastTeleCanLand ||
+        ctx.canBoardShip !== this.lastTeleCanBoardShip ||
         ctx.collectHudState.available !== this.lastTeleCollectAvail ||
         ctx.collectHudState.label !== this.lastTeleCollectLabel ||
         ctx.nearStationInteract !== this.lastTeleNearStation ||
@@ -853,6 +881,7 @@ export class FlightHudEmitter {
     this.lastTeleDampeners = ctx.character.dampenersEnabled;
     this.lastTeleLandingState = landingState;
     this.lastTeleCanLand = canLand;
+    this.lastTeleCanBoardShip = ctx.canBoardShip;
     this.lastTeleCollectAvail = ctx.collectHudState.available;
     this.lastTeleCollectLabel = ctx.collectHudState.label;
     this.lastTeleNearStation = ctx.nearStationInteract;
@@ -868,9 +897,16 @@ export class FlightHudEmitter {
 
     ctx.stationManager.getColliderStats(this.stationColliderStatsOut);
 
+    const altitudeActive =
+      ctx.playerMode === 'character'
+        ? ctx.character.activeBody === 'planet' ||
+          ctx.character.activeBody === 'moon'
+        : ctx.physics.altitudeActive;
+
     ctx.callbacks.onTelemetry({
       speed,
       altitude,
+      altitudeActive,
       headingDeg: heading,
       inSpace: charOffPlanet ? true : ctx.physics.inSpace,
       atmospherePct: charOffPlanet ? 0 : ctx.physics.atmospherePct,
@@ -902,6 +938,7 @@ export class FlightHudEmitter {
       otherBreakdown: { ...ctx.otherBreakdown },
       landingState,
       canLand,
+      canBoardShip: ctx.canBoardShip,
       landHint,
       collectAvailable: ctx.collectHudState.available,
       collectLabel: ctx.collectHudState.label,

@@ -4,19 +4,26 @@ import {
   Eye,
   Flame,
   LocateFixed,
+  LogIn,
+  LogOut,
   Pickaxe,
   ScanLine,
   Wind,
 } from 'lucide-react';
 import {
+  CameraMode,
   CharacterCameraMode,
+  LandingState,
   PlayerMode,
   ScannerMode,
 } from '../../types/simulation';
 
 interface ActionButtonsProps {
   playerMode: PlayerMode;
+  cameraMode?: CameraMode;
   characterCamera: CharacterCameraMode;
+  landingState?: LandingState;
+  canBoardShip?: boolean;
   scannerMode?: ScannerMode;
   jetpackEnabled: boolean;
   dampenersEnabled: boolean;
@@ -26,13 +33,17 @@ interface ActionButtonsProps {
   onToggleJetpack: () => void;
   onToggleDampeners: () => void;
   onToggleLanding: () => void;
+  onExitShip?: () => void;
   onToggleTargetLock: () => void;
 }
 
 export const ActionButtons: React.FC<ActionButtonsProps> = React.memo(
   ({
     playerMode,
+    cameraMode = 'chase',
     characterCamera,
+    landingState = 'flying',
+    canBoardShip = false,
     scannerMode = 'scan',
     jetpackEnabled,
     dampenersEnabled,
@@ -42,6 +53,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = React.memo(
     onToggleJetpack,
     onToggleDampeners,
     onToggleLanding,
+    onExitShip,
     onToggleTargetLock,
   }) => {
     if (playerMode === 'character') {
@@ -107,35 +119,73 @@ export const ActionButtons: React.FC<ActionButtonsProps> = React.memo(
               <span>Jetpack</span>
             </button>
 
-            <button
-              type="button"
-              onClick={onToggleLanding}
-              className="hud-btn px-3 text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 cursor-pointer border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] hover:bg-[var(--hud-amber)] hover:text-[#050812]"
-              title="Entrar na nave e decolar (L)"
-            >
-              <ArrowUpFromLine className="w-4 h-4" aria-hidden="true" />
-              <span>Decolar</span>
-            </button>
+            {canBoardShip && (
+              <button
+                type="button"
+                onClick={onToggleLanding}
+                className="hud-btn px-3 text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 cursor-pointer border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] hover:bg-[var(--hud-amber)] hover:text-[#050812]"
+                title="Entrar na nave (L)"
+              >
+                <LogIn className="w-4 h-4" aria-hidden="true" />
+                <span>Entrar</span>
+              </button>
+            )}
           </div>
         </div>
       );
     }
 
     return (
-      <button
-        type="button"
-        onClick={onToggleTargetLock}
-        className={`pointer-events-auto hud-btn px-3 text-xs font-medium whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-          targetLocked
-            ? 'hud-btn-active-amber'
-            : 'border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)]'
-        }`}
-        title="Travar mira no alvo (T)"
-        aria-pressed={targetLocked}
-      >
-        <LocateFixed className="w-4 h-4" aria-hidden="true" />
-        <span>{targetLocked ? 'Travado' : 'Travar'}</span>
-      </button>
+      <div className="pointer-events-auto flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onToggleCharacterCamera}
+          className="hud-btn px-3 text-xs font-medium whitespace-nowrap flex items-center gap-1.5 cursor-pointer"
+          title="Alternar câmera cabine / 3ª pessoa (V)"
+        >
+          <Eye className="w-4 h-4 text-[var(--hud-cyan)]" aria-hidden="true" />
+          <span>{cameraMode === 'cockpit' ? '1ª' : '3ª'}</span>
+        </button>
+
+        {landingState === 'landed' && onExitShip && (
+          <button
+            type="button"
+            onClick={onExitShip}
+            className="hud-btn px-3 text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 cursor-pointer border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] hover:bg-[var(--hud-amber)] hover:text-[#050812]"
+            title="Sair da nave"
+          >
+            <LogOut className="w-4 h-4" aria-hidden="true" />
+            <span>Sair</span>
+          </button>
+        )}
+
+        {landingState === 'landed' && (
+          <button
+            type="button"
+            onClick={onToggleLanding}
+            className="hud-btn px-3 text-xs font-semibold whitespace-nowrap flex items-center gap-1.5 cursor-pointer border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)] hover:bg-[var(--hud-amber)] hover:text-[#050812]"
+            title="Decolar (L)"
+          >
+            <ArrowUpFromLine className="w-4 h-4" aria-hidden="true" />
+            <span>Decolar</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onToggleTargetLock}
+          className={`hud-btn px-3 text-xs font-medium whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
+            targetLocked
+              ? 'hud-btn-active-amber'
+              : 'border-[var(--hud-border-amber)] text-[var(--hud-amber-bright)]'
+          }`}
+          title="Travar mira no alvo (T)"
+          aria-pressed={targetLocked}
+        >
+          <LocateFixed className="w-4 h-4" aria-hidden="true" />
+          <span>{targetLocked ? 'Travado' : 'Travar'}</span>
+        </button>
+      </div>
     );
   },
 );

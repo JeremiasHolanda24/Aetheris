@@ -6,6 +6,8 @@ import {
   CharacterCameraMode,
   DEFAULT_CONFIG,
   LEGACY_ATMOSPHERE_HEIGHT,
+  PLANET_RADIUS_MAX,
+  PLANET_RADIUS_MIN,
   QualityLevel,
   SimulationConfig,
 } from './types/simulation';
@@ -94,14 +96,27 @@ export function createInitialConfig(isTouch: boolean): SimulationConfig {
 
     if (isRecord(rawConfig.planet)) {
       const p = rawConfig.planet;
-      if (isFiniteNum(p.planetRadius)) base.planet.planetRadius = p.planetRadius;
-      if (isFiniteNum(p.maxHeight)) base.planet.maxHeight = p.maxHeight;
+      const migratedFromSmallPlanet =
+        isFiniteNum(p.planetRadius) && p.planetRadius < PLANET_RADIUS_MIN;
+      if (isFiniteNum(p.planetRadius)) {
+        base.planet.planetRadius = Math.min(
+          PLANET_RADIUS_MAX,
+          Math.max(PLANET_RADIUS_MIN, p.planetRadius),
+        );
+      }
+      if (isFiniteNum(p.maxHeight)) {
+        base.planet.maxHeight =
+          migratedFromSmallPlanet && p.maxHeight <= 28
+            ? DEFAULT_CONFIG.planet.maxHeight
+            : p.maxHeight;
+      }
       if (isFiniteNum(p.noiseScale)) base.planet.noiseScale = p.noiseScale;
       // Quem ainda tem o antigo padrão (70 m) salvo passa ao novo padrão;
       // valores personalizados são mantidos (limitados ao intervalo do slider).
       if (
         isFiniteNum(p.atmosphereHeight) &&
-        p.atmosphereHeight !== LEGACY_ATMOSPHERE_HEIGHT
+        p.atmosphereHeight !== LEGACY_ATMOSPHERE_HEIGHT &&
+        !(migratedFromSmallPlanet && p.atmosphereHeight <= 150)
       ) {
         base.planet.atmosphereHeight = Math.min(
           ATMOSPHERE_HEIGHT_MAX,

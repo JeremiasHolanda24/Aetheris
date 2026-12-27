@@ -468,6 +468,7 @@ export class CharacterController {
   private airTime = 0;
   private prevAirTime = 0;
   private readonly lastTreeQueryPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  private standingOnRock = false;
   private readonly animParams = {
     moveSpeed: 0,
     grounded: true,
@@ -566,6 +567,7 @@ export class CharacterController {
       this.airTime = 0;
       this.prevAirTime = 0;
       this.jetpackThrust = 0;
+      this.standingOnRock = false;
       this.velocity.set(0, 0, 0);
       this.clearPuffs();
     }
@@ -841,6 +843,7 @@ export class CharacterController {
     this.jetpackEnabled = false;
     this.dampenersEnabled = true;
     this.grounded = true;
+    this.standingOnRock = false;
     this.airTime = 0;
     this.prevAirTime = 0;
     this.lookPitchRad = -0.06;
@@ -1211,7 +1214,13 @@ export class CharacterController {
 
       // Keep character glued to steep downhill slopes when walking/sprinting without jumping
       let snapDist = 0.02;
-      if (wasGrounded && !this.jetpackEnabled && !jumped && radialVel <= 0.5) {
+      if (
+        wasGrounded &&
+        !this.standingOnRock &&
+        !this.jetpackEnabled &&
+        !jumped &&
+        radialVel <= 0.5
+      ) {
         const horizSpeedSq = Math.max(
           0,
           _relVel.lengthSq() - radialVel * radialVel,
@@ -1282,49 +1291,84 @@ export class CharacterController {
       }
     }
 
-    // Tree trunk collisions on planet ONLY (tight 10m radius; skip when completely idle)
+    // Tree trunk & rock collisions on planet ONLY (tight 10m radius; skip when completely idle off-rock)
+    let onRockNow = false;
     if (
       this.activeBody === 'planet' &&
       floraManager &&
       floraEnabled &&
       this.altitude < 24 &&
       (this.speed > 0.02 ||
+        this.standingOnRock ||
+        !this.grounded ||
         this.root.position.distanceToSquared(this.lastTreeQueryPos) > 0.0025)
     ) {
       this.lastTreeQueryPos.copy(this.root.position);
-      const treeCount = floraManager.queryTrees(
+      const colCount = floraManager.queryTrees(
         this.root.position,
         this.nearbyTrees,
         10,
+        true,
       );
-      const minTreeDist = 0.72;
-      const minTreeDistSq = minTreeDist * minTreeDist;
-      for (let t = 0; t < treeCount; t++) {
-        const tree = this.nearbyTrees[t];
-        _treeDiff.set(
-          this.root.position.x - tree.x,
-          this.root.position.y - tree.y,
-          this.root.position.z - tree.z,
-        );
-        _treeAxis.set(tree.nx, tree.ny, tree.nz);
-        const axial = _treeDiff.dot(_treeAxis);
-        if (axial < -1.0 || axial >= tree.height) continue;
-        _treeRadial.copy(_treeDiff).addScaledVector(_treeAxis, -axial);
-        const radSq = _treeRadial.lengthSq();
-        if (radSq >= minTreeDistSq) continue;
-        const radDist = Math.sqrt(radSq);
-        if (radDist > 0.0001) {
-          _treeRadial.divideScalar(radDist);
-        } else {
-          _treeRadial.copy(this.rightDir);
+      for (let iter = 0; iter < 2; iter++) {
+        let pushedRock = false;
+        for (let t = 0; t < colCount; t++) {
+          const item = this.nearbyTrees[t];
+          _treeDiff.set(
+            this.root.position.x - item.x,
+            this.root.position.y - item.y,
+            this.root.position.z - item.z,
+          );
+          _treeAxis.set(item.nx, item.ny, item.nz);
+          const axial = _treeDiff.dot(_treeAxis);
+          if (axial < -1.0 || axial > item.height + 0.08) continue;
+
+          _treeRadial.copy(_treeDiff).addScaledVector(_treeAxis, -axial);
+          const radSq = _treeRadial.lengthSq();
+          const minDist = item.isRock
+            ? item.radius + CHAR_COLLIDER_RADIUS
+            : Math.max(0.72, item.radius + CHAR_COLLIDER_RADIUS);
+          if (radSq >= minDist * minDist) continue;
+
+          const radDist = Math.sqrt(radSq);
+          if (
+            item.isRock &&
+            !jumped &&
+            axial >= item.height - 0.38 &&
+            radDist < item.radius + CHAR_COLLIDER_RADIUS * 0.6 &&
+            _relVel.dot(_treeAxis) <= 0.6
+          ) {
+            const lift = item.height - axial;
+            if (lift > 0) {
+              this.root.position.addScaledVector(_treeAxis, lift);
+            }
+            const downVel = _relVel.dot(_treeAxis);
+            if (downVel < 0) {
+              _relVel.addScaledVector(_treeAxis, -downVel);
+            }
+            onRockNow = true;
+            this.grounded = true;
+            continue;
+          }
+
+          if (axial >= item.height) continue;
+
+          if (radDist > 0.0001) {
+            _treeRadial.divideScalar(radDist);
+          } else {
+            _treeRadial.copy(this.rightDir);
+          }
+          this.root.position.addScaledVector(_treeRadial, minDist - radDist);
+          const inward = _relVel.dot(_treeRadial);
+          if (inward < 0) {
+            _relVel.addScaledVector(_treeRadial, -inward);
+          }
+          if (item.isRock) pushedRock = true;
         }
-        this.root.position.addScaledVector(_treeRadial, minTreeDist - radDist);
-        const inwardTree = _relVel.dot(_treeRadial);
-        if (inwardTree < 0) {
-          _relVel.addScaledVector(_treeRadial, -inwardTree);
-        }
+        if (!pushedRock) break;
       }
     }
+    this.standingOnRock = onRockNow;
 
     if (onMoon) {
       this.velocity.copy(moon.moonVelocity).add(_relVel);

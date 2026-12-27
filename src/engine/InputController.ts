@@ -258,20 +258,31 @@ export class InputController {
     pitchInput = THREE.MathUtils.clamp(pitchInput, -1, 1);
     if (invertPitch) pitchInput = -pitchInput;
 
-    let thrustInput = this.virtualInputs.thrust;
-    if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) thrustInput += 1;
-    if (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) thrustInput -= 0.45;
-    thrustInput = THREE.MathUtils.clamp(thrustInput, -0.5, 1);
+    const isBraking =
+      this.virtualInputs.thrust < -0.05 ||
+      this.keysDown.has('KeyS') ||
+      this.keysDown.has('ArrowDown');
+
+    let thrustInput = 0;
+    if (isBraking) {
+      thrustInput = -1;
+    } else {
+      thrustInput = Math.max(0, this.virtualInputs.thrust);
+      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) thrustInput += 1;
+      thrustInput = THREE.MathUtils.clamp(thrustInput, 0, 1);
+    }
 
     const isThrusting =
-      this.virtualInputs.thrust > 0.05 ||
-      this.keysDown.has('KeyW') ||
-      this.keysDown.has('ArrowUp');
+      !isBraking &&
+      (this.virtualInputs.thrust > 0.05 ||
+        this.keysDown.has('KeyW') ||
+        this.keysDown.has('ArrowUp'));
 
     const isBoosting =
-      this.virtualInputs.boost ||
-      this.keysDown.has('Space') ||
-      this.keysDown.has('ShiftLeft');
+      !isBraking &&
+      (this.virtualInputs.boost ||
+        this.keysDown.has('Space') ||
+        this.keysDown.has('ShiftLeft'));
 
     const wantsFire =
       this.playerMode === 'ship' &&
@@ -355,13 +366,13 @@ export class InputController {
         this.onLandToggle?.();
       } else if (e.code === 'KeyQ' && tag !== 'INPUT') {
         this.onTriggerSonar?.();
+      } else if (e.code === 'KeyV' && tag !== 'INPUT') {
+        this.onToggleCharacterCamera?.();
       } else if (this.playerMode === 'character') {
         if (e.code === 'KeyX' || e.code === 'KeyJ') {
           this.onToggleJetpack?.();
         } else if (e.code === 'KeyZ') {
           this.onToggleDampeners?.();
-        } else if (e.code === 'KeyV') {
-          this.onToggleCharacterCamera?.();
         } else if (e.code === 'KeyF' && tag !== 'INPUT') {
           this.onToggleScannerMode?.();
         } else if (e.code === 'Space') {

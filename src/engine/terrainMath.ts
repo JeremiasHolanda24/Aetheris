@@ -220,8 +220,111 @@ export function getPlanetTerrainHeight(
   const craterMask = smooth01(0.05, 0.35, h);
   h += (rim * 0.075 - basin * 0.14) * craterMask;
 
+  // Winding rivers carved cleanly through lowlands, plains, and meadows down toward sea level
+  const riverNoise = Math.abs(
+    simplex3(qx * 0.56 + 5.1, qy * 0.56 - 8.3, qz * 0.56 + 11.7),
+  );
+  const riverChannel = 1 - smooth01(0.018, 0.078, riverNoise);
+  const riverAltMask = smooth01(-0.18, -0.02, h) * (1 - smooth01(0.32, 0.54, h));
+  const riverBlend = riverChannel * riverAltMask;
+  if (riverBlend > 0.001) {
+    const riverBed = -0.21;
+    h += (riverBed - h) * riverBlend * 0.82;
+  }
+
+  // Dramatic narrow ravines/canyons carved into rocky highlands and plateaus
+  const ravineRegion = smooth01(
+    0.05,
+    0.45,
+    simplex3(sx * 0.44 + 62.3, sy * 0.44 - 18.7, sz * 0.44 + 27.4),
+  );
+  const ravineNoise = Math.abs(
+    simplex3(qx * 0.90 - 17.4, qy * 0.90 + 12.6, qz * 0.90 - 9.2),
+  );
+  const ravineCut = (1 - smooth01(0.014, 0.068, ravineNoise)) * ravineRegion;
+  const ravineAltMask = smooth01(0.08, 0.24, h) * (1 - smooth01(0.68, 0.88, h));
+  h -= ravineCut * ravineAltMask * 0.38;
+
+  // Deep rocky cave grottos / karst sinkhole caverns on mountain slopes and rocky highlands
+  const caveField = simplex3(
+    qx * 1.38 + 29.3,
+    qy * 1.38 - 33.7,
+    qz * 1.38 + 18.9,
+  );
+  const caveShaft = smooth01(-0.62, -0.78, caveField);
+  const caveAltMask = smooth01(0.12, 0.28, h) * (1 - smooth01(0.66, 0.84, h));
+  h -= caveShaft * caveAltMask * 0.42;
+
   const normalized = Math.max(-1, Math.min(1, h));
   return normalized * maxHeight;
+}
+
+export interface TerrainFeatureSample {
+  riverMask: number;
+  ravineMask: number;
+  caveMask: number;
+}
+
+/**
+ * Zero-allocation terrain feature classifier matching `getPlanetTerrainHeight`
+ * for rivers, ravines/canyons, and rocky cave grottos on a unit sphere normal.
+ */
+export function sampleTerrainFeatures(
+  nx: number,
+  ny: number,
+  nz: number,
+  noiseScale: number,
+  rawHeightNorm: number,
+  seaLevel: number,
+  out: TerrainFeatureSample,
+): TerrainFeatureSample {
+  const freq = noiseScale * REF_PLANET_RADIUS;
+  const sx = nx * freq;
+  const sy = ny * freq;
+  const sz = nz * freq;
+
+  const warpStrength = 0.24;
+  const wx = simplex3(sx * 0.55 + 7.3, sy * 0.55 - 11.4, sz * 0.55 + 3.1) * warpStrength;
+  const wy = simplex3(sx * 0.55 - 9.8, sy * 0.55 + 5.7, sz * 0.55 - 14.2) * warpStrength;
+  const wz = simplex3(sx * 0.55 + 16.1, sy * 0.55 + 8.9, sz * 0.55 - 6.4) * warpStrength;
+  const qx = sx + wx;
+  const qy = sy + wy;
+  const qz = sz + wz;
+
+  const riverNoise = Math.abs(
+    simplex3(qx * 0.56 + 5.1, qy * 0.56 - 8.3, qz * 0.56 + 11.7),
+  );
+  const riverChannel = 1 - smooth01(0.014, 0.064, riverNoise);
+  const riverBand =
+    smooth01(seaLevel - 0.12, seaLevel + 0.01, rawHeightNorm) *
+    (1 - smooth01(seaLevel + 0.14, seaLevel + 0.34, rawHeightNorm));
+  out.riverMask = riverChannel * riverBand;
+
+  const ravineRegion = smooth01(
+    0.05,
+    0.45,
+    simplex3(sx * 0.44 + 62.3, sy * 0.44 - 18.7, sz * 0.44 + 27.4),
+  );
+  const ravineNoise = Math.abs(
+    simplex3(qx * 0.90 - 17.4, qy * 0.90 + 12.6, qz * 0.90 - 9.2),
+  );
+  out.ravineMask =
+    (1 - smooth01(0.014, 0.066, ravineNoise)) *
+    ravineRegion *
+    smooth01(seaLevel + 0.04, seaLevel + 0.18, rawHeightNorm) *
+    (1 - smooth01(0.62, 0.84, rawHeightNorm));
+
+  const caveField = simplex3(
+    qx * 1.38 + 29.3,
+    qy * 1.38 - 33.7,
+    qz * 1.38 + 18.9,
+  );
+  out.caveMask =
+    smooth01(-0.62, -0.76, caveField) *
+    smooth01(seaLevel + 0.05, seaLevel + 0.22, rawHeightNorm) *
+    (1 - smooth01(0.66, 0.84, rawHeightNorm));
+
+  return out;
 }
 
 /**

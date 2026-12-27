@@ -52,7 +52,9 @@ import {
   FLORA_INTERACT_RADIUS,
   getCollectorRadiusBonus,
   getSonarRange,
+  getTurboDurationMultiplier,
   LOUNGE_TIPS,
+  MAX_HULL,
   POI_COLLECT_DURATION_SEC,
   POI_INTERACT_RADIUS,
   REPUTATION_TITLES,
@@ -163,6 +165,9 @@ const _snapUp = new THREE.Vector3();
 const _sunDir = new THREE.Vector3();
 const _clearingPos = new THREE.Vector3();
 const _shipWorldQuat = new THREE.Quaternion();
+const _boardShipInvQuat = new THREE.Quaternion();
+const _boardShipLocalPos = new THREE.Vector3();
+const BOARD_SHIP_MAX_DIST = 3.0;
 const _benchDir = new THREE.Vector3();
 const _benchUp = new THREE.Vector3();
 const _benchForward = new THREE.Vector3();
@@ -297,6 +302,7 @@ export class FlightEngine {
   private sunPhaseOffset = 0;
   private titleScreenActive = true;
   private simulationPaused = false;
+  private canBoardShip = false;
   private nearStationInteract = false;
   private stationInteractKiosk: StationKioskId = 'merchant';
   private stationInteractLabel = '';
@@ -438,6 +444,9 @@ export class FlightEngine {
   private benchmarkPoiUpdateWorst = 0;
   private benchmarkPoiHudSum = 0;
   private benchmarkPoiHudWorst = 0;
+  private benchmarkFloraUpdateSum = 0;
+  private benchmarkFloraUpdateWorst = 0;
+  private benchmarkFloraInstancesSum = 0;
   private benchmarkAutosaveSum = 0;
   private benchmarkAutosaveWorst = 0;
   private benchmark1sElapsed = 0;
@@ -770,6 +779,7 @@ export class FlightEngine {
       fpsHistoryCount: this.fpsHistoryCount,
       framePhysSpeed: this.framePhysSpeed,
       collectHudState: this.collectHudState,
+      canBoardShip: this.canBoardShip,
       nearStationInteract: this.nearStationInteract,
       stationInteractKiosk: this.stationInteractKiosk,
       stationInteractLabel: this.stationInteractLabel,
@@ -1018,6 +1028,56 @@ export class FlightEngine {
       }
     }
 
+    // 3. Check space station ahead of the ship (no max distance limit)
+    const stationPos = this.stationManager.getStationState().center;
+    this._toLockCandidate.subVectors(stationPos, origin);
+    const stationDistSq = this._toLockCandidate.lengthSq();
+    if (stationDistSq > 45 * 45) {
+      const stationDist = Math.sqrt(stationDistSq);
+      const stationDot =
+        this._toLockCandidate.dot(this._lockForward) / stationDist;
+      if (stationDot >= minCos) {
+        const stationScore = stationDot;
+        if (stationScore > bestScore) {
+          bestKind = 'station';
+          bestDroneIdx = -1;
+          bestScore = stationScore;
+          this.lockedTargetPos.copy(stationPos);
+        }
+      }
+    }
+
+    // 4. Check planet ahead of the ship when outside its atmosphere (no max distance limit)
+    const planetDist = origin.length();
+    const planetAtmoEdge =
+      this.config.planet.planetRadius +
+      Math.max(this.config.planet.atmosphereHeight, 60);
+    if (planetDist > planetAtmoEdge) {
+      const planetDot =
+        (-origin.x * this._lockForward.x -
+          origin.y * this._lockForward.y -
+          origin.z * this._lockForward.z) /
+        planetDist;
+      const sinRadius = THREE.MathUtils.clamp(
+        this.config.planet.planetRadius / planetDist,
+        0,
+        1,
+      );
+      const planetCosLimit = Math.min(
+        minCos,
+        Math.sqrt(Math.max(0, 1 - sinRadius * sinRadius)),
+      );
+      if (planetDot >= planetCosLimit) {
+        const planetScore = planetDot - 0.08;
+        if (planetScore > bestScore) {
+          bestKind = 'planet';
+          bestDroneIdx = -1;
+          bestScore = planetScore;
+          this.lockedTargetPos.set(0, 0, 0);
+        }
+      }
+    }
+
     if (bestKind === 'none') {
       this.clearTargetLock(false);
       this.callbacks.onHudToast?.({
@@ -1036,7 +1096,11 @@ export class FlightEngine {
       text:
         bestKind === 'drone'
           ? 'Alvo travado: Drone Guardião'
-          : 'Alvo travado: Beacon',
+          : bestKind === 'station'
+            ? 'Alvo travado: Estação Aetheris-9'
+            : bestKind === 'planet'
+              ? 'Alvo travado: Planeta'
+              : 'Alvo travado: Beacon',
       tone: bestKind === 'drone' ? 'warn' : 'info',
       durationMs: 1800,
     });
@@ -1087,6 +1151,10 @@ export class FlightEngine {
       }
     } else if (this.lockedTargetKind === 'beacon') {
       this.lockedTargetPos.copy(this.beaconController.position);
+    } else if (this.lockedTargetKind === 'station') {
+      this.lockedTargetPos.copy(this.stationManager.getStationState().center);
+    } else if (this.lockedTargetKind === 'planet') {
+      this.lockedTargetPos.set(0, 0, 0);
     }
   }
 
@@ -1466,6 +1534,12 @@ export class FlightEngine {
     }
     if (flags.noPoiEffects !== prev.noPoiEffects) {
       this.poiManager.setEffectsDisabled(flags.noPoiEffects);
+    }
+    if (flags.noStation !== prev.noStation) {
+      this.stationManager.root.visible = !flags.noStation;
+    }
+    if (flags.noDustFx !== prev.noDustFx) {
+      this.dustFx.root.visible = !flags.noDustFx;
     }
     if (flags.noAutosave && !prev.noAutosave) {
       this.playerState.cancelScheduledSave();
@@ -2031,6 +2105,9 @@ export class FlightEngine {
     this.benchmarkPoiUpdateWorst = 0;
     this.benchmarkPoiHudSum = 0;
     this.benchmarkPoiHudWorst = 0;
+    this.benchmarkFloraUpdateSum = 0;
+    this.benchmarkFloraUpdateWorst = 0;
+    this.benchmarkFloraInstancesSum = 0;
     this.benchmarkAutosaveSum = 0;
     this.benchmarkAutosaveWorst = 0;
     this.benchmark1sElapsed = 0;
@@ -2111,49 +2188,10 @@ export class FlightEngine {
           });
         }
       }
-      this.playerMode = 'character';
-      this.soundEngine.playShipHatch(false);
-      this.shipModel.setPilotSeated(false);
-      this.inputController.setPlayerMode('character');
-      this.character.spawnNearShip(
-        this.physics.shipRoot.position,
-        this.physics.shipQuat,
-        this.physics.landing.landedBody,
-        this.planetManager,
-        this.stationManager,
-      );
-      if (this.config.cameraMode === 'orbit') {
-        this.cameraRig.setMode('orbit', this.character.root.position);
-      } else {
-        this.cameraRig.updateCharacter(0.016, {
-          shipOrbitMode: false,
-          characterCamera: this.config.characterCamera,
-          charPos: this.character.root.position,
-          upDir: this.character.upDir,
-          rightDir: this.character.rightDir,
-          aimDir: this.character.aimDir,
-          speed: 0,
-          activeBody: this.character.activeBody,
-          planetManager: this.planetManager,
-          stationManager: this.stationManager,
-        });
-      }
+      this.exitShipToCharacter();
     } else {
       if (this.playerMode !== 'ship') {
-        this.playerMode = 'ship';
-        this.soundEngine.playShipHatch(true);
-        this.shipModel.setPilotSeated(true);
-        this.inputController.setPlayerMode('ship');
-        this.character.setVisible(false);
-        this.nearStationInteract = false;
-        if (this.prevStationPromptVisible) {
-          this.prevStationPromptVisible = false;
-          this.stationPromptOut.visible = false;
-          this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
-        }
-        if (this.config.cameraMode === 'orbit') {
-          this.cameraRig.setMode('orbit', this.physics.shipRoot.position);
-        }
+        this.enterShipLanded();
       }
     }
 
@@ -2207,13 +2245,126 @@ export class FlightEngine {
     this.hudEmitter.lastTelemetryEmit = -1;
   }
 
-  public toggleCharacterCamera(): void {
+  private computeDistanceToShipHull(
+    pos: THREE.Vector3,
+    shipWorldQuat: THREE.Quaternion,
+  ): number {
+    _boardShipInvQuat.copy(shipWorldQuat).invert();
+    _boardShipLocalPos
+      .subVectors(pos, this.physics.shipRoot.position)
+      .applyQuaternion(_boardShipInvQuat);
+
+    const colliders = this.shipModel.colliders;
+    const gearActive = this.physics.landing.gearT > 0.2;
+    let minDistSq = Infinity;
+    for (let i = 0; i < colliders.length; i++) {
+      const box = colliders[i];
+      if (box.requiresGear && !gearActive) continue;
+      const cx = THREE.MathUtils.clamp(_boardShipLocalPos.x, box.min.x, box.max.x);
+      const cy = THREE.MathUtils.clamp(_boardShipLocalPos.y, box.min.y, box.max.y);
+      const cz = THREE.MathUtils.clamp(_boardShipLocalPos.z, box.min.z, box.max.z);
+      const dx = _boardShipLocalPos.x - cx;
+      const dy = _boardShipLocalPos.y - cy;
+      const dz = _boardShipLocalPos.z - cz;
+      const distSq = dx * dx + dy * dy + dz * dz;
+      if (distSq < minDistSq) minDistSq = distSq;
+    }
+    if (!Number.isFinite(minDistSq)) {
+      return pos.distanceTo(this.physics.shipRoot.position);
+    }
+    return Math.sqrt(minDistSq);
+  }
+
+  private enterShipLanded(): void {
+    this.playerMode = 'ship';
+    this.canBoardShip = false;
+    this.soundEngine.playShipHatch(true);
+    this.shipModel.setPilotSeated(true);
+    this.inputController.setPlayerMode('ship');
+    this.character.setVisible(false);
+    this.nearStationInteract = false;
+    this.charCollectHeldThisFrame = false;
+    this.prevCollectHeld = false;
+    this.resetCollectState();
+    if (this.prevStationPromptVisible) {
+      this.prevStationPromptVisible = false;
+      this.stationPromptOut.visible = false;
+      this.callbacks.onStationPromptFrame?.(this.stationPromptOut);
+    }
+    this.cameraRig.setMode(
+      this.config.cameraMode,
+      this.physics.shipRoot.position,
+    );
+  }
+
+  private exitShipToCharacter(): void {
+    this.playerMode = 'character';
+    this.soundEngine.playShipHatch(false);
+    this.shipModel.setPilotSeated(false);
+    this.inputController.setPlayerMode('character');
+    this.character.spawnNearShip(
+      this.physics.shipRoot.position,
+      this.physics.shipQuat,
+      this.physics.landing.landedBody,
+      this.planetManager,
+      this.stationManager,
+    );
+    _shipWorldQuat
+      .copy(this.physics.shipQuat)
+      .multiply(this.shipModel.group.quaternion);
+    this.canBoardShip =
+      this.computeDistanceToShipHull(
+        this.character.root.position,
+        _shipWorldQuat,
+      ) <= BOARD_SHIP_MAX_DIST;
+    if (this.config.cameraMode === 'orbit') {
+      this.cameraRig.setMode('orbit', this.character.root.position);
+    } else {
+      this.cameraRig.updateCharacter(0.016, {
+        shipOrbitMode: false,
+        characterCamera: this.config.characterCamera,
+        charPos: this.character.root.position,
+        upDir: this.character.upDir,
+        rightDir: this.character.rightDir,
+        aimDir: this.character.aimDir,
+        speed: 0,
+        activeBody: this.character.activeBody,
+        planetManager: this.planetManager,
+        stationManager: this.stationManager,
+      });
+    }
+  }
+
+  public exitShip(): void {
     if (
       this.benchmarkActive ||
       this.descentBenchmarkActive ||
       this.simulationPaused ||
-      this.playerMode !== 'character'
+      this.playerMode !== 'ship' ||
+      this.physics.landing.state !== 'landed'
     ) {
+      return;
+    }
+    this.soundEngine.unlock();
+    this.exitShipToCharacter();
+    this.hudEmitter.lastTelemetryEmit = -1;
+  }
+
+  public toggleCharacterCamera(): void {
+    if (
+      this.benchmarkActive ||
+      this.descentBenchmarkActive ||
+      this.simulationPaused
+    ) {
+      return;
+    }
+    if (this.playerMode === 'ship') {
+      const next: CameraMode =
+        this.config.cameraMode === 'cockpit' ? 'chase' : 'cockpit';
+      this.config.cameraMode = next;
+      this.cameraRig.setMode(next, this.physics.shipRoot.position);
+      this.callbacks.onCameraModeChange?.(next);
+      this.hudEmitter.lastTelemetryEmit = -1;
       return;
     }
     const next: CharacterCameraMode =
@@ -2226,6 +2377,24 @@ export class FlightEngine {
   public toggleLanding(): void {
     if (this.benchmarkActive || this.descentBenchmarkActive || this.simulationPaused) return;
     this.soundEngine.unlock();
+    if (this.playerMode === 'character') {
+      if (this.physics.landing.state !== 'landed') return;
+      _shipWorldQuat
+        .copy(this.physics.shipQuat)
+        .multiply(this.shipModel.group.quaternion);
+      if (
+        this.computeDistanceToShipHull(
+          this.character.root.position,
+          _shipWorldQuat,
+        ) > BOARD_SHIP_MAX_DIST
+      ) {
+        return;
+      }
+      // Enter ship without taking off immediately; press Decolar / L again to lift off
+      this.enterShipLanded();
+      this.hudEmitter.lastTelemetryEmit = -1;
+      return;
+    }
     this.physics.landing.toggle(
       this.physics.shipRoot.position,
       this.physics.velocity,
@@ -2936,6 +3105,7 @@ export class FlightEngine {
   private frameTCharacter = 0;
   private frameTParticles = 0;
   private frameTFlora = 0;
+  private frameTFloraOnly = 0;
   private frameTCamHud = 0;
   private frameTRender = 0;
   private frameTPoiUpdate = 0;
@@ -2981,6 +3151,7 @@ export class FlightEngine {
     this.frameTCharacter = 0;
     this.frameTParticles = 0;
     this.frameTFlora = 0;
+    this.frameTFloraOnly = 0;
     this.frameTCamHud = 0;
     this.frameTPoiUpdate = 0;
     this.hudEmitter.frameTPoiHud = 0;
@@ -3228,23 +3399,31 @@ export class FlightEngine {
       reserveMode: this.descentBenchmarkActive
         ? false
         : this.playerState.isReserveMode(),
+      fuelRatio: this.descentBenchmarkActive
+        ? 1
+        : this.playerState.fuel / Math.max(1, this.playerState.getMaxFuel()),
+      hullRatio: this.playerState.hull / MAX_HULL,
     });
     this.syncLandingClearing();
 
     if (!this.descentBenchmarkActive) {
       if (!landingControlled && !isCharMode) {
         const prevFuel = this.playerState.fuel;
+        const turboDurationMult = getTurboDurationMultiplier(
+          this.playerState.upgrades,
+        );
         this.playerState.consumeFuel(
           dt,
           shipInputs.isThrusting,
           physOut.isBoosting,
+          turboDurationMult,
         );
         if (this.playerState.fuel > 0.001) {
           this.reserveToastShown = false;
         } else if (prevFuel > 0 && !this.reserveToastShown) {
           this.reserveToastShown = true;
           this.callbacks.onHudToast?.({
-            text: 'Combustível esgotado · Modo reserva (15%)',
+            text: 'Combustível do turbo esgotado',
             tone: 'warn',
           });
           this.hudEmitter.lastTelemetryEmit = -1;
@@ -3333,9 +3512,16 @@ export class FlightEngine {
         shipGearActive: this.physics.landing.gearT > 0.2,
       });
       this.charCollectHeldThisFrame = charInputs.collectHeld;
+      this.canBoardShip =
+        this.physics.landing.state === 'landed' &&
+        this.computeDistanceToShipHull(
+          this.character.root.position,
+          _shipWorldQuat,
+        ) <= BOARD_SHIP_MAX_DIST;
       this.updateOnFootCollection(dt, elapsed, charInputs.collectHeld);
       if (measureDebug) this.frameTCharacter += performance.now() - tMark;
     } else {
+      this.canBoardShip = false;
       this.charCollectHeldThisFrame = false;
       this.nearStationInteract = false;
       if (this.prevStationPromptVisible) {
@@ -3668,6 +3854,7 @@ export class FlightEngine {
 
   /** Poeira dos propulsores, fumaça e faíscas do casco danificado. */
   private updateShipFx(dt: number): void {
+    if (this.diagnostics.noDustFx) return;
     this.dustFx.update(dt);
     if (this.titleScreenActive || this.descentBenchmarkActive) return;
     const phys = this.physics;
@@ -3767,7 +3954,8 @@ export class FlightEngine {
       this.playerMode === 'character' ||
       this.physics.landing.state !== 'flying';
 
-    const tMark = measureDebug ? performance.now() : 0;
+    const measureFlora = measureDebug || this.benchmarkActive;
+    const tMark = measureFlora ? performance.now() : 0;
     this.floraManager.update(
       dt,
       focusPos,
@@ -3787,7 +3975,11 @@ export class FlightEngine {
         ? this.physics.velocity
         : undefined,
     );
-    if (measureDebug) this.frameTFlora += performance.now() - tMark;
+    if (measureFlora) {
+      const floraMs = performance.now() - tMark;
+      this.frameTFloraOnly = floraMs;
+      if (measureDebug) this.frameTFlora += floraMs;
+    }
 
     const tPoiStart = measureDebug ? performance.now() : 0;
     this.poiManager.update(
@@ -3852,7 +4044,9 @@ export class FlightEngine {
         targetLocked:
           isCharMode || this.physics.landing.isControlling
             ? false
-            : this.targetLocked && this.lockedTargetKind !== 'none',
+            : this.targetLocked &&
+              (this.lockedTargetKind === 'drone' ||
+                this.lockedTargetKind === 'beacon'),
         cameraMode: this.config.cameraMode,
         camera: this.cameraRig.camera,
         shipPos: this.physics.shipRoot.position,
@@ -3860,7 +4054,9 @@ export class FlightEngine {
         shipVelocityLen: this.framePhysSpeed,
         beaconPos: this.beaconController.position,
         lockTargetPos:
-          this.targetLocked && this.lockedTargetKind !== 'none'
+          this.targetLocked &&
+          (this.lockedTargetKind === 'drone' ||
+            this.lockedTargetKind === 'beacon')
             ? this.lockedTargetPos
             : undefined,
         planetManager: this.planetManager,
@@ -3971,6 +4167,7 @@ export class FlightEngine {
     this.hudCtx.avgCpuMs = this.avgCpuMs;
     this.hudCtx.fpsHistoryCount = this.fpsHistoryCount;
     this.hudCtx.framePhysSpeed = this.framePhysSpeed;
+    this.hudCtx.canBoardShip = this.canBoardShip;
     this.hudCtx.nearStationInteract = this.nearStationInteract;
     this.hudCtx.stationInteractKiosk = this.stationInteractKiosk;
     this.hudCtx.stationInteractLabel = this.stationInteractLabel;
@@ -4066,6 +4263,12 @@ export class FlightEngine {
           if (this.hudEmitter.frameTPoiHud > this.benchmarkPoiHudWorst) {
             this.benchmarkPoiHudWorst = this.hudEmitter.frameTPoiHud;
           }
+          this.benchmarkFloraUpdateSum += this.frameTFloraOnly;
+          if (this.frameTFloraOnly > this.benchmarkFloraUpdateWorst) {
+            this.benchmarkFloraUpdateWorst = this.frameTFloraOnly;
+          }
+          this.benchmarkFloraInstancesSum +=
+            this.floraManager.getActiveInstanceCount();
           this.benchmarkAutosaveSum += this.hudEmitter.frameTAutosave;
           if (this.hudEmitter.frameTAutosave > this.benchmarkAutosaveWorst) {
             this.benchmarkAutosaveWorst = this.hudEmitter.frameTAutosave;
@@ -4104,10 +4307,14 @@ export class FlightEngine {
             : avgFps;
           const frames = Math.max(1, this.benchmarkMeasureFrames);
           const stepDef = BENCHMARK_STEPS[this.benchmarkStepIdx];
+          const stepLabel =
+            stepDef.key === 'base2'
+              ? `Base (${BENCHMARK_STEPS.length})`
+              : stepDef.label;
           this.benchmarkResults.push({
             stepNumber: this.benchmarkStepIdx + 1,
             key: stepDef.key,
-            label: stepDef.label,
+            label: stepLabel,
             avgFps,
             worstFps,
             avgCpuMs: this.benchmarkMeasureCpuSum / frames,
@@ -4115,6 +4322,11 @@ export class FlightEngine {
             poiUpdateWorstMs: this.benchmarkPoiUpdateWorst,
             poiHudAvgMs: this.benchmarkPoiHudSum / frames,
             poiHudWorstMs: this.benchmarkPoiHudWorst,
+            floraUpdateAvgMs: this.benchmarkFloraUpdateSum / frames,
+            floraUpdateWorstMs: this.benchmarkFloraUpdateWorst,
+            floraInstances: Math.round(
+              this.benchmarkFloraInstancesSum / frames,
+            ),
             autosaveAvgMs: this.benchmarkAutosaveSum / frames,
             autosaveWorstMs: this.benchmarkAutosaveWorst,
             drawCalls: Math.round(this.benchmarkMeasureCallsSum / frames),

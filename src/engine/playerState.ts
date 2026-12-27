@@ -1,7 +1,6 @@
 import {
   CRYSTAL_FUEL_REFILL,
   FUEL_BURN_BOOST_PER_SEC,
-  FUEL_BURN_THRUST_PER_SEC,
   getCurrentMarketHour,
   getDiscountedCost,
   getDynamicResourcePrice,
@@ -641,10 +640,15 @@ export class PlayerState {
     return { ok: true, repaired: Math.round(this.hull - prev) };
   }
 
-  public consumeFuel(dt: number, isThrusting: boolean, isBoosting: boolean): void {
-    if (!isThrusting && !isBoosting) return;
+  public consumeFuel(
+    dt: number,
+    _isThrusting: boolean,
+    isBoosting: boolean,
+    turboDurationMult = 1,
+  ): void {
+    if (!isBoosting) return;
     if (this.fuel <= 0) return;
-    const rate = isBoosting ? FUEL_BURN_BOOST_PER_SEC : FUEL_BURN_THRUST_PER_SEC;
+    const rate = FUEL_BURN_BOOST_PER_SEC / Math.max(0.25, turboDurationMult);
     this.fuel = Math.max(0, this.fuel - rate * dt);
     this.dirty = true;
   }

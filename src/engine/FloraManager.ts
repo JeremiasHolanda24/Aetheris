@@ -55,6 +55,7 @@ import {
   buildSpeciesGeometry,
   buildTreeImpostorGeometry,
   createFloraMaterial,
+  getSpeciesTrunkRadius,
 } from './floraMeshes';
 import { generateFloraGroupData } from './floraGeneration';
 
@@ -191,7 +192,9 @@ export class FloraManager {
   private readonly allMeshes: THREE.InstancedMesh[] = [];
   private readonly geometries: THREE.BufferGeometry[] = [];
   private readonly meshHeights: number[] = [];
+  private readonly meshRadii: number[] = [];
   private readonly speciesMaxHeights = new Float32Array(SPECIES_LIST.length);
+  private lastEffectiveDensityRatio = 1.0;
 
   // Sparse LRU cube-sphere cell registry (O(1) memory even at 50,000+ m planet radius)
   private cachedPlanetSig = '';
@@ -432,6 +435,35 @@ export class FloraManager {
         this.primaryCapacities.push(capacity);
         this.allMeshes.push(mesh);
         this.meshHeights.push(height);
+
+        let horizRadius = getSpeciesTrunkRadius(spec.id, v);
+        if (spec.id === 'rock') {
+          const posAttr = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minZ = Infinity;
+          let maxZ = -Infinity;
+          if (posAttr) {
+            for (let i = 0; i < posAttr.count; i++) {
+              if (posAttr.getY(i) < -0.25) continue;
+              const vx = posAttr.getX(i);
+              const vz = posAttr.getZ(i);
+              if (vx < minX) minX = vx;
+              if (vx > maxX) maxX = vx;
+              if (vz < minZ) minZ = vz;
+              if (vz > maxZ) maxZ = vz;
+            }
+          }
+          if (minX <= maxX && minZ <= maxZ) {
+            horizRadius = ((maxX - minX) + (maxZ - minZ)) * 0.25 * 0.88;
+          } else if (geo.boundingBox) {
+            const bb = geo.boundingBox;
+            horizRadius = ((bb.max.x - bb.min.x) + (bb.max.z - bb.min.z)) * 0.25 * 0.88;
+          } else {
+            horizRadius = 0.85 + v * 0.42;
+          }
+        }
+        this.meshRadii.push(horizRadius);
       }
 
       if (spec.category === 'tree') {
@@ -1227,16 +1259,27 @@ export class FloraManager {
     pos: THREE.Vector3,
     out: TreeCollider[],
     maxDist = 60,
+    includeRocks = false,
   ): number {
     if (this.cellGridN <= 0 || this.cachedPlanetRadius <= 0) return 0;
 
+    const densityRatio = this.lastEffectiveDensityRatio;
     let count = 0;
-    for (let g = 0; g < this.visibleGroups.length; g++) {
-      const entry = this.visibleGroups[g];
-      if (entry.lod !== 0) continue;
+    for (let g = 0; g < this.localCellsScratch.length; g++) {
+      const group = this.localCellsScratch[g].group;
+      if (!group) continue;
 
-      const group = entry.group;
-      if (SPECIES_LIST[group.speciesIdx].category !== 'tree') continue;
+      const spec = SPECIES_LIST[group.speciesIdx];
+      const isTree = spec.category === 'tree';
+      const isRock = spec.id === 'rock';
+      if (!isTree && !(includeRocks && isRock)) continue;
+
+      if (isRock) {
+        if (this.lastLowDetailMode) continue;
+        if (group.lodState !== 0 && group.lodState !== 1) continue;
+      } else {
+        if (group.lodState !== 0) continue;
+      }
 
       const maxReach = maxDist + group.radius;
       const gdx = group.cx - pos.x;
@@ -1245,13 +1288,25 @@ export class FloraManager {
       if (gdx * gdx + gdy * gdy + gdz * gdz > maxReach * maxReach) continue;
 
       const gen = this.groupCache.get(group.id);
-      if (!gen) continue;
+      if (!gen || gen.count === 0) continue;
+
+      const rawDraw =
+        densityRatio >= 0.999
+          ? gen.count
+          : Math.min(gen.count, Math.max(1, Math.ceil(gen.count * densityRatio)));
+      const drawCount =
+        group.lodState === 1
+          ? Math.min(gen.count, Math.max(1, Math.ceil(rawDraw * 0.35)))
+          : rawDraw;
 
       const mat = gen.matrices;
       const vars = gen.variants;
+      const harv = gen.harvested;
       const spBase = group.speciesIdx * VARIANTS_PER_SPECIES;
 
-      for (let m = 0; m < gen.count; m++) {
+      for (let m = 0; m < drawCount; m++) {
+        if (harv[m] !== 0) continue;
+
         const mOff = m * 16;
         const px = mat[mOff + 12];
         const py = mat[mOff + 13];
@@ -1267,7 +1322,15 @@ export class FloraManager {
         }
 
         const scale = Math.hypot(mat[mOff], mat[mOff + 1], mat[mOff + 2]);
-        const height = this.meshHeights[spBase + vars[m]] * scale;
+        const slot = spBase + vars[m];
+        const radius = this.meshRadii[slot] * scale;
+        const itemReach = maxDist + radius;
+        const mdx = px - pos.x;
+        const mdy = py - pos.y;
+        const mdz = pz - pos.z;
+        if (mdx * mdx + mdy * mdy + mdz * mdz > itemReach * itemReach) continue;
+
+        const height = this.meshHeights[slot] * scale;
         const pLen = Math.hypot(px, py, pz) || 1;
         const rnx = px / pLen;
         const rny = py / pLen;
@@ -1282,6 +1345,8 @@ export class FloraManager {
           item.ny = rny;
           item.nz = rnz;
           item.height = height;
+          item.radius = radius;
+          item.isRock = isRock;
         } else {
           out.push({
             x: px,
@@ -1291,6 +1356,8 @@ export class FloraManager {
             ny: rny,
             nz: rnz,
             height,
+            radius,
+            isRock,
           });
         }
         count++;
@@ -1360,6 +1427,7 @@ export class FloraManager {
       speedFactor > 0
         ? quality.floraDensityRatio * THREE.MathUtils.lerp(1.0, 0.45, speedFactor)
         : quality.floraDensityRatio;
+    this.lastEffectiveDensityRatio = effectiveDensityRatio;
 
     const fadeFloorScale =
       speedFactor > 0 ? THREE.MathUtils.lerp(1.0, 0.55, speedFactor) : 1.0;

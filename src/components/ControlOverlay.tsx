@@ -1,5 +1,5 @@
 import React, { useImperativeHandle, useRef } from 'react';
-import { ScannerMode, TelemetrySnapshot } from '../types/simulation';
+import { CameraMode, ScannerMode, TelemetrySnapshot } from '../types/simulation';
 import { ActionButtons } from './hud/ActionButtons';
 import { CompassBar, CompassBarHandle } from './hud/CompassBar';
 import { CreditsChip, CreditsChipHandle } from './hud/CreditsChip';
@@ -9,6 +9,8 @@ import { PauseMenu, PauseMenuProps } from './menu/PauseMenu';
 
 interface TelemetryHeaderProps {
   telemetry: TelemetrySnapshot;
+  cameraMode?: CameraMode;
+  cockpitMinimalHud?: boolean;
   showFps: boolean;
   debugEnabled?: boolean;
   onToggleDebugMode?: () => void;
@@ -31,6 +33,7 @@ interface TelemetryHeaderProps {
   onToggleJetpack: () => void;
   onToggleDampeners: () => void;
   onToggleLanding: () => void;
+  onExitShip?: () => void;
   onTriggerSonar: () => void;
 }
 
@@ -53,6 +56,7 @@ export interface TelemetryHeaderHandle {
     turboExhausted: boolean,
     fps: number,
     playerMode: TelemetrySnapshot['playerMode'],
+    altitudeActive?: boolean,
   ) => void;
   updateCompass: (
     headingDeg: number,
@@ -72,6 +76,8 @@ export const TelemetryHeader = React.memo(
     (
       {
         telemetry,
+        cameraMode = 'chase',
+        cockpitMinimalHud = false,
         showFps,
         debugEnabled = false,
         onToggleDebugMode,
@@ -90,6 +96,7 @@ export const TelemetryHeader = React.memo(
         onToggleJetpack,
         onToggleDampeners,
         onToggleLanding,
+        onExitShip,
         onTriggerSonar,
       },
       ref,
@@ -122,6 +129,7 @@ export const TelemetryHeader = React.memo(
           turboExhausted,
           fps,
           playerMode,
+          altitudeActive,
         ) => {
           topStatusRef.current?.updateFastTelemetry(
             speed,
@@ -132,6 +140,7 @@ export const TelemetryHeader = React.memo(
             turboCharge,
             turboExhausted,
             playerMode,
+            altitudeActive,
           );
           creditsChipRef.current?.updateFps(fps);
         },
@@ -173,13 +182,19 @@ export const TelemetryHeader = React.memo(
               paddingTop: 'env(safe-area-inset-top)',
             }}
           >
-            <TopStatus
-              ref={topStatusRef}
-              telemetry={telemetry}
-              hideFuelHullBars={hideFuelHullBars}
-            />
+            {cockpitMinimalHud ? (
+              <div aria-hidden="true" />
+            ) : (
+              <>
+                <TopStatus
+                  ref={topStatusRef}
+                  telemetry={telemetry}
+                  hideFuelHullBars={hideFuelHullBars}
+                />
 
-            <CompassBar ref={compassRef} />
+                <CompassBar ref={compassRef} />
+              </>
+            )}
 
             <CreditsChip
               ref={creditsChipRef}
@@ -216,7 +231,10 @@ export const TelemetryHeader = React.memo(
             {!isTouchDevice && (
               <ActionButtons
                 playerMode={telemetry.playerMode}
+                cameraMode={cameraMode}
                 characterCamera={telemetry.characterCamera}
+                landingState={telemetry.landingState}
+                canBoardShip={telemetry.canBoardShip}
                 scannerMode={scannerMode}
                 jetpackEnabled={telemetry.jetpackEnabled}
                 dampenersEnabled={telemetry.dampenersEnabled}
@@ -226,6 +244,7 @@ export const TelemetryHeader = React.memo(
                 onToggleJetpack={onToggleJetpack}
                 onToggleDampeners={onToggleDampeners}
                 onToggleLanding={onToggleLanding}
+                onExitShip={onExitShip}
                 onToggleTargetLock={onToggleTargetLock}
               />
             )}

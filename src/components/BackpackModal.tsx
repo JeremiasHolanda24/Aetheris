@@ -160,13 +160,13 @@ export const BackpackModal: React.FC<BackpackModalProps> = React.memo(
               <div className="flex items-center justify-between text-xs">
                 <span className="flex items-center gap-1.5 font-medium text-slate-200">
                   <Fuel className="w-3.5 h-3.5 text-[var(--hud-cyan)]" aria-hidden="true" />
-                  <span>Combustível</span>
+                  <span>Combustível (Turbo)</span>
                 </span>
                 <span className="font-mono-tabular text-[var(--hud-cyan-bright)] font-semibold">
                   {fuelPct}%
                   {player.reserveMode && (
                     <span className="ml-1 text-[10px] text-[var(--hud-red-bright)]">
-                      RESERVA
+                      VAZIO
                     </span>
                   )}
                 </span>

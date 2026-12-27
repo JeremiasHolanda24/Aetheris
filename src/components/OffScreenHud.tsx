@@ -187,19 +187,17 @@ export const OffScreenHud = React.forwardRef<
   });
 
   const scannerWrapRef = useRef<HTMLDivElement | null>(null);
-  const scannerBadgeRef = useRef<HTMLSpanElement | null>(null);
+  const scannerDotRef = useRef<HTMLSpanElement | null>(null);
   const scannerTitleRef = useRef<HTMLSpanElement | null>(null);
   const scannerMetaRef = useRef<HTMLSpanElement | null>(null);
   const scannerBarWrapRef = useRef<HTMLDivElement | null>(null);
   const scannerBarRef = useRef<HTMLDivElement | null>(null);
-  const scannerHintRef = useRef<HTMLSpanElement | null>(null);
   const scannerCacheRef = useRef({
     visible: false,
-    hasTarget: false,
     mode: '',
     title: '',
     meta: '',
-    hint: '',
+    metaColor: '',
     barVisible: false,
     widthBucket: -1,
   });
@@ -888,12 +886,23 @@ export const OffScreenHud = React.forwardRef<
       }
 
       if (cache.kind !== target.kind) {
-        const isDrone = target.kind === 'drone';
-        box.style.borderColor = isDrone ? '#fb7185' : '#fbbf24';
-        label.style.color = isDrone ? '#fda4af' : '#fcd34d';
-        label.style.borderColor = isDrone
-          ? 'rgba(251,113,133,0.6)'
-          : 'rgba(251,191,36,0.55)';
+        if (target.kind === 'drone') {
+          box.style.borderColor = '#fb7185';
+          label.style.color = '#fda4af';
+          label.style.borderColor = 'rgba(251,113,133,0.6)';
+        } else if (target.kind === 'station') {
+          box.style.borderColor = '#38bdf8';
+          label.style.color = '#7dd3fc';
+          label.style.borderColor = 'rgba(56,189,248,0.6)';
+        } else if (target.kind === 'planet') {
+          box.style.borderColor = '#34d399';
+          label.style.color = '#6ee7b7';
+          label.style.borderColor = 'rgba(52,211,153,0.6)';
+        } else {
+          box.style.borderColor = '#fbbf24';
+          label.style.color = '#fcd34d';
+          label.style.borderColor = 'rgba(251,191,36,0.55)';
+        }
         cache.kind = target.kind;
       }
 
@@ -910,18 +919,18 @@ export const OffScreenHud = React.forwardRef<
 
     updateScannerHud: (scanner: ScannerHudState) => {
       const wrap = scannerWrapRef.current;
-      const badge = scannerBadgeRef.current;
+      const dot = scannerDotRef.current;
       const title = scannerTitleRef.current;
       const meta = scannerMetaRef.current;
       const barWrap = scannerBarWrapRef.current;
       const bar = scannerBarRef.current;
-      const hint = scannerHintRef.current;
-      if (!wrap || !badge || !title || !meta || !barWrap || !bar || !hint) {
+      if (!wrap || !dot || !title || !meta || !barWrap || !bar) {
         return;
       }
       const cache = scannerCacheRef.current;
 
-      if (!scanner.visible) {
+      const shouldShow = scanner.visible && (scanner.hasTarget || scanner.active);
+      if (!shouldShow) {
         if (cache.visible) {
           wrap.style.display = 'none';
           cache.visible = false;
@@ -937,11 +946,7 @@ export const OffScreenHud = React.forwardRef<
       const isScan = scanner.mode === 'scan';
       if (cache.mode !== scanner.mode) {
         const accent = isScan ? '#38bdf8' : '#f59e0b';
-        badge.textContent = isScan ? 'SCAN' : 'COLETA';
-        badge.style.color = isScan ? '#7dd3fc' : '#fcd34d';
-        badge.style.borderColor = isScan
-          ? 'rgba(56,189,248,0.5)'
-          : 'rgba(245,158,11,0.55)';
+        dot.style.backgroundColor = accent;
         bar.style.backgroundColor = accent;
         cache.mode = scanner.mode;
       }
@@ -949,36 +954,40 @@ export const OffScreenHud = React.forwardRef<
       const nextTitle = scanner.hasTarget
         ? scanner.targetLabel
         : isScan
-          ? 'Aponte para analisar'
-          : 'Aponte para coletar';
+          ? 'Escaneando…'
+          : 'Coletando…';
       if (cache.title !== nextTitle) {
         title.textContent = nextTitle;
-        title.style.color = scanner.hasTarget ? '#f1f5f9' : '#94a3b8';
         cache.title = nextTitle;
       }
 
       let nextMeta = '';
+      let nextMetaColor = '#94a3b8';
       if (scanner.hasTarget) {
         const distTxt = `${Math.round(scanner.distance)}m`;
         if (isScan) {
-          nextMeta = scanner.alreadyScanned
-            ? `${scanner.targetCategory} · Catalogado · ${distTxt}`
-            : `${scanner.targetCategory} · Novo (+${scanner.scanReward} cr) · ${distTxt}`;
+          if (scanner.alreadyScanned) {
+            nextMeta = distTxt;
+          } else {
+            nextMeta = `+${scanner.scanReward} cr · ${distTxt}`;
+            nextMetaColor = '#7dd3fc';
+          }
+        } else if (scanner.inventoryFull) {
+          nextMeta = 'Mochila cheia';
+          nextMetaColor = '#fbbf24';
         } else {
-          nextMeta = scanner.inventoryFull
-            ? `Mochila cheia · ${distTxt}`
-            : `${scanner.targetCategory} · ${scanner.harvestResourceLabel} · ${distTxt}`;
+          nextMeta = `${scanner.harvestResourceLabel} · ${distTxt}`;
+          nextMetaColor = '#fcd34d';
         }
       }
       if (cache.meta !== nextMeta) {
         meta.textContent = nextMeta;
-        meta.style.display = nextMeta ? 'block' : 'none';
-        meta.style.color = scanner.inventoryFull
-          ? '#fbbf24'
-          : isScan && scanner.hasTarget && !scanner.alreadyScanned
-            ? '#7dd3fc'
-            : '#94a3b8';
+        meta.style.display = nextMeta ? 'inline' : 'none';
         cache.meta = nextMeta;
+      }
+      if (cache.metaColor !== nextMetaColor) {
+        meta.style.color = nextMetaColor;
+        cache.metaColor = nextMetaColor;
       }
 
       const showBar = scanner.active || (scanner.hasTarget && scanner.progress > 0);
@@ -994,20 +1003,6 @@ export const OffScreenHud = React.forwardRef<
         }
       } else {
         cache.widthBucket = -1;
-      }
-
-      const nextHint = scanner.hasTarget
-        ? isScan
-          ? '[E] Escanear · [F] Coleta'
-          : scanner.inventoryFull
-            ? 'Esvazie a mochila · [F] Scan'
-            : '[E] Coletar · [F] Scan'
-        : isScan
-          ? 'Modo Análise · [F] Coleta'
-          : 'Modo Coleta · [F] Scan';
-      if (cache.hint !== nextHint) {
-        hint.textContent = nextHint;
-        cache.hint = nextHint;
       }
     },
   }));
@@ -1639,35 +1634,32 @@ export const OffScreenHud = React.forwardRef<
         </div>
       </div>
 
-      {/* 1st-Person Handheld Scanner Readout Panel (direct-DOM) */}
+      {/* 1st-Person Handheld Scanner Readout (direct-DOM, shown only on target/active) */}
       <div
         ref={scannerWrapRef}
         style={{ display: 'none' }}
-        className="fixed bottom-24 sm:bottom-16 left-1/2 -translate-x-1/2 flex-col gap-1 px-3.5 py-2 hud-panel min-w-[230px] max-w-[90vw]"
+        className="fixed bottom-20 sm:bottom-14 left-1/2 -translate-x-1/2 flex-col gap-1.5 px-3 py-1.5 hud-panel max-w-[82vw]"
       >
         <div className="flex items-center gap-2">
           <span
-            ref={scannerBadgeRef}
-            className="px-1.5 py-0.5 text-[9px] font-bold hud-label border rounded-[4px] border-sky-400/50 text-sky-300 shrink-0"
-          >
-            SCAN
-          </span>
+            ref={scannerDotRef}
+            className="w-2 h-2 rounded-full shrink-0"
+            style={{ backgroundColor: '#38bdf8' }}
+          />
           <span
             ref={scannerTitleRef}
             className="text-xs font-semibold text-slate-100 whitespace-nowrap truncate"
-          >
-            Aponte para analisar
-          </span>
+          />
+          <span
+            ref={scannerMetaRef}
+            style={{ display: 'none' }}
+            className="text-[11px] font-mono-tabular whitespace-nowrap shrink-0"
+          />
         </div>
-        <span
-          ref={scannerMetaRef}
-          style={{ display: 'none' }}
-          className="text-[11px] font-mono-tabular text-slate-400 whitespace-nowrap truncate"
-        />
         <div
           ref={scannerBarWrapRef}
           style={{ display: 'none' }}
-          className="w-full h-1.5 rounded-[2px] bg-slate-800 overflow-hidden mt-0.5"
+          className="w-full h-1 rounded-[2px] bg-slate-800 overflow-hidden"
         >
           <div
             ref={scannerBarRef}
@@ -1675,12 +1667,6 @@ export const OffScreenHud = React.forwardRef<
             style={{ width: '0%', backgroundColor: '#38bdf8' }}
           />
         </div>
-        <span
-          ref={scannerHintRef}
-          className="text-[10px] text-slate-400 whitespace-nowrap"
-        >
-          Modo Análise · [F] Coleta
-        </span>
       </div>
 
       {/* Contextual Station Kiosk Interact Prompt (direct-DOM) */}

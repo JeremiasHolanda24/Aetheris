@@ -111,14 +111,16 @@
   background-color: var(--hud-panel-elevated);
 }
 
-.hud-btn-active-cyan {
+.hud-btn-active-cyan,
+.hud-btn-active-cyan:hover {
   background-color: var(--hud-cyan);
   border-color: var(--hud-cyan-bright);
   color: #050812;
   font-weight: 700;
 }
 
-.hud-btn-active-amber {
+.hud-btn-active-amber,
+.hud-btn-active-amber:hover {
   background-color: var(--hud-amber);
   border-color: var(--hud-amber-bright);
   color: #050812;

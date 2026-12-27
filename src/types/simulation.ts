@@ -67,18 +67,22 @@ export interface ShipParams {
   invertPitch: boolean;
 }
 
+/** Raio mínimo e máximo permitido para planetas (m). */
+export const PLANET_RADIUS_MIN = 5000;
+export const PLANET_RADIUS_MAX = 10000;
+
 /** Altura padrão da atmosfera (m). Antes: 70 (LEGACY_ATMOSPHERE_HEIGHT). */
-export const DEFAULT_ATMOSPHERE_HEIGHT = 150;
+export const DEFAULT_ATMOSPHERE_HEIGHT = 220;
 /** Valor padrão antigo; configurações salvas com ele migram para o novo padrão. */
 export const LEGACY_ATMOSPHERE_HEIGHT = 70;
 export const ATMOSPHERE_HEIGHT_MIN = 25;
 export const ATMOSPHERE_HEIGHT_MAX = 600;
 
 export interface PlanetParams {
-  planetRadius: number;     // default 360
-  maxHeight: number;        // default 14
+  planetRadius: number;     // default PLANET_RADIUS_MIN (5000)
+  maxHeight: number;        // default 85
   noiseScale: number;       // default 0.045
-  atmosphereHeight: number; // default DEFAULT_ATMOSPHERE_HEIGHT (150)
+  atmosphereHeight: number; // default DEFAULT_ATMOSPHERE_HEIGHT (220)
   seaLevel: number;         // default -0.15 (normalized -1..1)
   wireframe: boolean;
   showContours: boolean;
@@ -129,6 +133,8 @@ export interface DiagnosticFlags {
   noReentryParticles: boolean;
   noPois: boolean;
   noPoiEffects: boolean;
+  noStation: boolean;
+  noDustFx: boolean;
   noFuelHullBars: boolean;
   noAutosave: boolean;
   noSonarCooldown: boolean;
@@ -158,6 +164,8 @@ export const DEFAULT_DIAGNOSTICS: DiagnosticFlags = {
   noReentryParticles: false,
   noPois: false,
   noPoiEffects: false,
+  noStation: false,
+  noDustFx: false,
   noFuelHullBars: false,
   noAutosave: false,
   noSonarCooldown: false,
@@ -174,6 +182,9 @@ export interface BenchmarkStepResult {
   poiUpdateWorstMs: number;
   poiHudAvgMs: number;
   poiHudWorstMs: number;
+  floraUpdateAvgMs: number;
+  floraUpdateWorstMs: number;
+  floraInstances: number;
   autosaveAvgMs: number;
   autosaveWorstMs: number;
   hitches: number;
@@ -323,7 +334,7 @@ export interface PoiHudMarkerState {
   label: string;
 }
 
-export type LockedTargetKind = 'none' | 'drone' | 'beacon';
+export type LockedTargetKind = 'none' | 'drone' | 'beacon' | 'station' | 'planet';
 
 export interface LockedTargetHudState {
   active: boolean;
@@ -409,6 +420,7 @@ export interface SonarHudState {
 export interface TelemetrySnapshot {
   speed: number;
   altitude: number;
+  altitudeActive: boolean;
   headingDeg: number;
   inSpace: boolean;
   atmospherePct: number;
@@ -440,6 +452,7 @@ export interface TelemetrySnapshot {
   otherBreakdown: OtherDrawBreakdown;
   landingState: LandingState;
   canLand: boolean;
+  canBoardShip: boolean;
   landHint: string;
   collectAvailable: boolean;
   collectLabel: string;
@@ -460,8 +473,8 @@ export const DEFAULT_CONFIG: SimulationConfig = {
     invertPitch: false,
   },
   planet: {
-    planetRadius: 360,
-    maxHeight: 14,
+    planetRadius: PLANET_RADIUS_MIN,
+    maxHeight: 85,
     noiseScale: 0.045,
     atmosphereHeight: DEFAULT_ATMOSPHERE_HEIGHT,
     seaLevel: -0.15,
