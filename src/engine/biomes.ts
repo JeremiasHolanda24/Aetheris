@@ -41,8 +41,8 @@ const COLOR_JUNGLE = new THREE.Color(0x1a7846);
 const COLOR_GRASSLAND = new THREE.Color(0x6da843);
 const COLOR_ROCK = new THREE.Color(BIOME_ROCK_HEX);
 const COLOR_ROCKY = new THREE.Color(0x7b726a);
-const COLOR_RAVINE = new THREE.Color(0x3a322e);
-const COLOR_CAVE = new THREE.Color(0x171b22);
+const COLOR_RAVINE = new THREE.Color(0x755f4f);
+const COLOR_CAVE = new THREE.Color(0x4e5561);
 const COLOR_SNOW = new THREE.Color(0xf2f6fb);
 const COLOR_POLAR_ICE = new THREE.Color(0xe4effb);
 const COLOR_POLAR_SEA_ICE = new THREE.Color(0xd4e8fb);
@@ -271,12 +271,12 @@ export function getBiomeColor(
     _landColor.lerp(COLOR_RIVER_WATER, waterT * 0.92);
   }
   if (_featureSample.ravineMask > 0.001) {
-    const ravT = smoothstep(0.18, 0.72, _featureSample.ravineMask);
-    _landColor.lerp(COLOR_RAVINE, ravT * 0.88);
+    const ravT = smoothstep(0.10, 0.80, _featureSample.ravineMask);
+    _landColor.lerp(COLOR_RAVINE, ravT * 0.78);
   }
   if (_featureSample.caveMask > 0.001) {
-    const caveT = smoothstep(0.15, 0.65, _featureSample.caveMask);
-    _landColor.lerp(COLOR_CAVE, caveT * 0.94);
+    const caveT = smoothstep(0.10, 0.78, _featureSample.caveMask);
+    _landColor.lerp(COLOR_CAVE, caveT * 0.78);
   }
 
   if (includeSnowAndIce) {
@@ -284,7 +284,7 @@ export function getBiomeColor(
     const snowLine = THREE.MathUtils.lerp(0.48, 0.90, temperature);
     const snowT =
       smoothstep(snowLine - 0.16, snowLine + 0.18, rawHeightNorm) *
-      (1 - _featureSample.caveMask * 0.85);
+      (1 - _featureSample.caveMask * 0.55);
     if (snowT > 0) {
       _landColor.lerp(COLOR_SNOW, snowT);
     }

@@ -232,28 +232,28 @@ export function getPlanetTerrainHeight(
     h += (riverBed - h) * riverBlend * 0.82;
   }
 
-  // Dramatic narrow ravines/canyons carved into rocky highlands and plateaus
+  // Dramatic ravines/canyons carved into rocky highlands and plateaus (wide enough to avoid triangle aliasing)
   const ravineRegion = smooth01(
     0.05,
     0.45,
     simplex3(sx * 0.44 + 62.3, sy * 0.44 - 18.7, sz * 0.44 + 27.4),
   );
   const ravineNoise = Math.abs(
-    simplex3(qx * 0.90 - 17.4, qy * 0.90 + 12.6, qz * 0.90 - 9.2),
+    simplex3(qx * 0.72 - 17.4, qy * 0.72 + 12.6, qz * 0.72 - 9.2),
   );
-  const ravineCut = (1 - smooth01(0.014, 0.068, ravineNoise)) * ravineRegion;
-  const ravineAltMask = smooth01(0.08, 0.24, h) * (1 - smooth01(0.68, 0.88, h));
-  h -= ravineCut * ravineAltMask * 0.38;
+  const ravineCut = (1 - smooth01(0.022, 0.11, ravineNoise)) * ravineRegion;
+  const ravineAltMask = smooth01(0.06, 0.24, h) * (1 - smooth01(0.68, 0.88, h));
+  h -= ravineCut * ravineAltMask * 0.30;
 
-  // Deep rocky cave grottos / karst sinkhole caverns on mountain slopes and rocky highlands
+  // Sunken rocky cave grottos / karst sinkhole caverns on mountain slopes and rocky highlands
   const caveField = simplex3(
-    qx * 1.38 + 29.3,
-    qy * 1.38 - 33.7,
-    qz * 1.38 + 18.9,
+    qx * 1.18 + 29.3,
+    qy * 1.18 - 33.7,
+    qz * 1.18 + 18.9,
   );
-  const caveShaft = smooth01(-0.62, -0.78, caveField);
-  const caveAltMask = smooth01(0.12, 0.28, h) * (1 - smooth01(0.66, 0.84, h));
-  h -= caveShaft * caveAltMask * 0.42;
+  const caveShaft = smooth01(-0.56, -0.78, caveField);
+  const caveAltMask = smooth01(0.10, 0.28, h) * (1 - smooth01(0.66, 0.84, h));
+  h -= caveShaft * caveAltMask * 0.34;
 
   const normalized = Math.max(-1, Math.min(1, h));
   return normalized * maxHeight;
@@ -306,22 +306,22 @@ export function sampleTerrainFeatures(
     simplex3(sx * 0.44 + 62.3, sy * 0.44 - 18.7, sz * 0.44 + 27.4),
   );
   const ravineNoise = Math.abs(
-    simplex3(qx * 0.90 - 17.4, qy * 0.90 + 12.6, qz * 0.90 - 9.2),
+    simplex3(qx * 0.72 - 17.4, qy * 0.72 + 12.6, qz * 0.72 - 9.2),
   );
   out.ravineMask =
-    (1 - smooth01(0.014, 0.066, ravineNoise)) *
+    (1 - smooth01(0.022, 0.11, ravineNoise)) *
     ravineRegion *
-    smooth01(seaLevel + 0.04, seaLevel + 0.18, rawHeightNorm) *
+    smooth01(seaLevel - 0.12, seaLevel + 0.10, rawHeightNorm) *
     (1 - smooth01(0.62, 0.84, rawHeightNorm));
 
   const caveField = simplex3(
-    qx * 1.38 + 29.3,
-    qy * 1.38 - 33.7,
-    qz * 1.38 + 18.9,
+    qx * 1.18 + 29.3,
+    qy * 1.18 - 33.7,
+    qz * 1.18 + 18.9,
   );
   out.caveMask =
-    smooth01(-0.62, -0.76, caveField) *
-    smooth01(seaLevel + 0.05, seaLevel + 0.22, rawHeightNorm) *
+    smooth01(-0.56, -0.78, caveField) *
+    smooth01(seaLevel - 0.12, seaLevel + 0.12, rawHeightNorm) *
     (1 - smooth01(0.66, 0.84, rawHeightNorm));
 
   return out;
