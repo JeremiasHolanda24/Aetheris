@@ -230,6 +230,36 @@ function createTerrainNoiseTexture(): THREE.DataTexture {
  * - Distant orbiting moon
  */
 /**
+ * Campo de densidade das nuvens, compartilhado pelo céu (dentro da atmosfera) e pelo
+ * halo orbital (vista do espaço). As nuvens vivem numa casca esférica a uma altitude
+ * fixa (40% da espessura da atmosfera para a camada baixa), ancoradas no mundo: têm
+ * perspectiva, paralaxe e deriva com o "vento". Requer cNoise3 definida antes.
+ */
+const CLOUD_FIELD_GLSL = `
+        // Escala grande (sistemas de nuvens, igual do espaço e do chão) + detalhe em
+        // unidades de mundo (cúmulos), que some com a distância para não dar aliasing.
+        float cloudDens(vec3 P, float Rc, float detail, vec3 wind) {
+          vec3 Q = P + wind;
+          float m = 0.62 * cNoise3(Q / (Rc * 0.30)) + 0.38 * cNoise3(Q / (Rc * 0.115) + vec3(3.7, 8.2, 1.9));
+          if (detail > 0.01) {
+            float d = 0.6 * cNoise3(Q / 62.0 + vec3(5.1, 2.3, 7.7)) + 0.4 * cNoise3(Q / 27.0 + vec3(1.3, 9.1, 4.2));
+            m += (d - 0.5) * 0.62 * detail;
+          }
+          return m;
+        }
+
+        // Versão barata (leitura em direção ao sol para auto-sombra).
+        float cloudDensLite(vec3 P, float Rc, float detail, vec3 wind) {
+          vec3 Q = P + wind;
+          float m = 0.62 * cNoise3(Q / (Rc * 0.30)) + 0.38 * cNoise3(Q / (Rc * 0.115) + vec3(3.7, 8.2, 1.9));
+          if (detail > 0.01) {
+            m += (cNoise3(Q / 62.0 + vec3(5.1, 2.3, 7.7)) - 0.5) * 0.62 * detail;
+          }
+          return m;
+        }
+`;
+
+/**
  * "Terreno simples" (forceOrbitalTerrain -> orbitalMesh com orbitalMaterial) desativa:
  * 1. Texturas e detalhe procedural no fragment shader (uNoiseTex triplanar, grama/flores procedurais,
  *    curvas de nivel, perturbacao de normal grassPerturbNormalArb).
@@ -238,6 +268,7 @@ function createTerrainNoiseTexture(): THREE.DataTexture {
  * 3. Malha de alta resolucao dividida em 96 patches (20x20 cada, ~40 visiveis), trocando para
  *    uma unica malha global (6 faces x 32x32 segmentos, 1 draw call).
  */
+
 export class PlanetTerrainManager {
   public readonly root = new THREE.Group();
 
@@ -526,6 +557,67 @@ export class PlanetTerrainManager {
           return v;
         }
 
+        ${CLOUD_FIELD_GLSL}
+
+        // Uma camada de nuvens: o raio da câmera corta a casca esférica de nuvens, então
+        // há perspectiva e paralaxe (as nuvens passam por você ao voar).
+        vec4 skyCloudLayer(vec3 ro, vec3 rd, float Rc, float Hc, float seed, float windMul,
+                           float highLayer, vec3 sunDir, float sunAlign, vec3 skyCol) {
+          float b = dot(ro, rd);
+          float c = dot(ro, ro) - Rc * Rc;
+          float disc = b * b - c;
+          if (disc <= 0.0) return vec4(0.0);
+          float sq = sqrt(disc);
+          float under = c < 0.0 ? 1.0 : 0.0;
+          float t = under > 0.5 ? (-b + sq) : (-b - sq);
+          if (t <= 0.0) return vec4(0.0);
+          float nearFade = smoothstep(4.0, 4.0 + Hc * 0.5, t);
+          float farFade = 1.0 - smoothstep(Hc * 7.0, Hc * 26.0, t);
+          float vis = nearFade * farFade;
+          if (vis < 0.01) return vec4(0.0);
+
+          vec3 P = ro + rd * t + vec3(seed * 17.3, seed * 5.1, seed * 9.7);
+          vec3 nP = normalize(ro + rd * t);
+          float sunUp = dot(nP, sunDir);
+          float dayL = smoothstep(-0.18, 0.26, sunUp);
+          vec3 wind = vec3(uTime * 1.1, 0.0, uTime * 0.45) * windMul;
+          float detail = 1.0 - smoothstep(Hc * 8.0, Hc * 30.0, t);
+
+          if (highLayer > 0.5) {
+            // Camada alta: véu fino e claro, sem auto-sombra
+            float dh = cloudDensLite(P, Rc, 0.0, wind);
+            float cov = smoothstep(0.52, 0.80, dh) * 0.50;
+            if (cov < 0.004) return vec4(0.0);
+            vec3 hi = mix(vec3(0.70, 0.74, 0.82), vec3(0.98, 0.97, 0.96), 0.55 + 0.45 * pow(sunAlign, 3.0));
+            hi = mix(hi, vec3(0.95, 0.66, 0.48), exp(-pow((sunUp - 0.02) * 4.0, 2.0)) * 0.55);
+            vec3 hiCol = mix(skyCol * 0.55, hi, dayL);
+            return vec4(hiCol, cov * vis);
+          }
+
+          float dens = cloudDens(P, Rc, detail, wind);
+          float cover = smoothstep(0.42, 0.70, dens);
+          if (cover < 0.004) return vec4(0.0);
+          float core = smoothstep(0.58, 0.90, dens);
+
+          // Auto-sombra: menos nuvem em direção ao sol = lado iluminado
+          float off = max(Hc * 1.2, Rc * 0.03);
+          float dS = cloudDensLite(P + sunDir * off, Rc, detail, wind);
+          float lit = clamp(0.60 + (dens - dS) * 2.0, 0.32, 1.0);
+
+          vec3 litCol = vec3(0.97, 0.97, 0.98);
+          vec3 shadeCol = vec3(0.45, 0.53, 0.65);
+          vec3 dayCloud = mix(shadeCol, litCol, lit);
+          dayCloud = mix(dayCloud, shadeCol * 0.85, under * 0.38 * core);
+          float rim = pow(sunAlign, 6.0) * (1.0 - core * 0.7) * 0.55;
+          dayCloud += vec3(1.0, 0.92, 0.78) * rim * (0.4 + 0.6 * lit);
+          float sunsetL = exp(-pow((sunUp - 0.02) * 4.0, 2.0));
+          dayCloud = mix(dayCloud, vec3(0.95, 0.60, 0.40) * (0.62 + 0.38 * lit), sunsetL * (0.40 + 0.45 * sunAlign));
+          // Noite: silhuetas mais escuras que o céu (sem brilho próprio).
+          vec3 nightCloud = skyCol * mix(0.40, 0.60, core);
+          vec3 cloudCol = mix(nightCloud, dayCloud, dayL);
+          return vec4(cloudCol, cover * 0.92 * vis);
+        }
+
         void main() {
           vec3 rayDir = normalize(vWorldPos - cameraPosition);
           vec3 sunDir = normalize(uSunDir);
@@ -592,26 +684,12 @@ export class PlanetTerrainManager {
             vec3 sunCol = mix(vec3(1.0, 0.95, 0.84), vec3(1.0, 0.62, 0.36), sunsetT * 0.72);
             skyCol += sunCol * (sunHalo + sunDisc * 1.35) * smoothstep(-0.18, 0.12, camSun) * smoothstep(-0.08, 0.06, elev);
 
-            // Seamless drifting layered clouds overhead with sunlit rim & soft underside shading
-            float cloudHoriz = smoothstep(0.02, 0.28, elev);
-            if (cloudHoriz > 0.001) {
-              vec3 drift = vec3(uTime * 0.014, 0.0, uTime * 0.006);
-              vec3 cCoord = rayDir * 3.4 + upDir * 1.1 + drift;
-              float cN = cFbm3(cCoord);
-              float cEdge = smoothstep(0.46, 0.78, cN);
-              float cCore = smoothstep(0.58, 0.88, cN);
-              float cMask = cEdge * cloudHoriz * 0.84;
-              float sunRim = pow(sunAlign, 4.0) * (1.0 - cCore * 0.65);
-              float cLight = 0.76 + 0.24 * pow(sunAlign, 2.0);
-              vec3 underCol = vec3(0.38, 0.47, 0.59);
-              vec3 topCol = vec3(0.84, 0.87, 0.90) * cLight;
-              vec3 dayCloud = mix(underCol, topCol, smoothstep(0.46, 0.72, cN));
-              dayCloud += vec3(0.95, 0.88, 0.74) * (sunRim * 0.34);
-              dayCloud = mix(dayCloud, vec3(0.94, 0.62, 0.42), sunsetT * (0.42 + 0.50 * sunAlign));
-              // Noite: silhuetas mais escuras que o céu (sem brilho próprio).
-              vec3 nightCloud = skyCol * mix(0.40, 0.60, cCore);
-              vec3 cloudCol = mix(nightCloud, dayCloud, dayT);
-              skyCol = mix(skyCol, cloudCol, cMask);
+            // Duas camadas de nuvens ancoradas no mundo (alta e baixa), com perspectiva e paralaxe
+            {
+              vec4 hiL = skyCloudLayer(cameraPosition, rayDir, pR + atmoThick * 0.78, atmoThick * 0.78, 3.0, 1.6, 1.0, sunDir, sunAlign, skyCol);
+              skyCol = mix(skyCol, hiL.rgb, hiL.a);
+              vec4 loL = skyCloudLayer(cameraPosition, rayDir, pR + atmoThick * 0.40, atmoThick * 0.40, 0.0, 1.0, 0.0, sunDir, sunAlign, skyCol);
+              skyCol = mix(skyCol, loL.rgb, loL.a);
             }
 
             colIn = skyCol * (skyFade * camAltT);
@@ -687,6 +765,8 @@ export class PlanetTerrainManager {
           );
         }
 
+        ${CLOUD_FIELD_GLSL}
+
         void main() {
           vec3 viewDir = normalize(cameraPosition - vWorldPos);
           vec3 normW = normalize(vNormalWorld);
@@ -702,26 +782,65 @@ export class PlanetTerrainManager {
           hazeCol = mix(hazeCol, uColorSunset, terminator * 0.58);
           vec3 limbCol = hazeCol * (fresnel * mix(0.08, 0.85, dayMask));
 
-          // Layered orbital cloud bands with warm terminator rim lighting
-          vec3 cp = normW * 3.2 + vec3(uTime * 0.012, 0.0, uTime * 0.005);
-          float cBase = cNoise3(cp);
-          float cWisp = cNoise3(cp * 2.35 + vec3(3.7, 8.2, 1.9));
-          float cN = 0.62 * cBase + 0.38 * cWisp;
-          // As nuvens só cobrem o disco do planeta (raios que acertam o terreno);
-          // fora do disco (casca no espaço) elas não aparecem.
-          float limbNdv = sqrt(max(0.0, 1.0 - pow(uPlanetRadius / max(uAtmoRadius, 1.0), 2.0)));
-          float onDisc = smoothstep(limbNdv - 0.06, limbNdv + 0.10, ndv);
-          float cMask = smoothstep(0.40, 0.68, cN) * 0.86 * onDisc;
-          float cLit = smoothstep(0.40, 0.66, cN);
-          vec3 cloudDay = mix(vec3(0.68, 0.76, 0.86), vec3(0.95, 0.96, 0.99), cLit);
-          // Noite: silhueta escura, sem brilho próprio (não clareia o lado noturno).
-          vec3 cloudNight = vec3(0.008, 0.012, 0.026) * mix(0.6, 1.0, cLit);
-          vec3 cloudCol = mix(cloudNight, cloudDay, dayMask);
-          cloudCol = mix(cloudCol, uColorSunset, terminator * (0.40 + 0.28 * (1.0 - cLit)));
+          // Nuvens numa casca a 40% da espessura da atmosfera (mesma do céu): o raio da câmera
+          // corta essa casca, então elas ficam "levantadas" acima do relevo (paralaxe no limbo).
+          vec3 rd = normalize(vWorldPos - cameraPosition);
+          vec3 sunD = normalize(uSunDir);
+          float Hc = (uAtmoRadius - uPlanetRadius) * 0.40;
+          float Rc = uPlanetRadius + Hc;
+          vec3 wind = vec3(uTime * 1.1, 0.0, uTime * 0.45);
+          float cloudA = 0.0;
+          vec3 cloudCol = vec3(0.0);
+          float shadowA = 0.0;
 
-          // Saída pré-multiplicada: o halo do limbo soma luz; as nuvens cobrem o terreno atrás.
-          float cA = cMask * fadeIn;
-          gl_FragColor = vec4(limbCol * fadeIn + cloudCol * cA, cA);
+          float bC = dot(cameraPosition, rd);
+          float dC = bC * bC - (dot(cameraPosition, cameraPosition) - Rc * Rc);
+          if (dC > 0.0 && bC < 0.0) {
+            float t = -bC - sqrt(dC);
+            vec3 P = cameraPosition + rd * t;
+            vec3 nP = P / Rc;
+            float facing = dot(-rd, nP);
+            float sunDotC = dot(nP, sunD);
+            float dayC = smoothstep(-0.28, 0.35, sunDotC);
+            float termC = exp(-pow((sunDotC + 0.04) * 3.8, 2.0));
+            float detail = 1.0 - smoothstep(Hc * 8.0, Hc * 30.0, t);
+            float dens = cloudDens(P, Rc, detail, wind);
+            float cover = smoothstep(0.42, 0.70, dens);
+            if (cover > 0.003) {
+              float off = max(Hc * 1.2, Rc * 0.03);
+              float dS = cloudDensLite(P + sunD * off, Rc, detail, wind);
+              float lit = clamp(0.60 + (dens - dS) * 2.0, 0.32, 1.0);
+              vec3 cloudDay = mix(vec3(0.50, 0.60, 0.74), vec3(0.97, 0.98, 1.0), lit);
+              // Noite: silhueta escura, sem brilho próprio (não clareia o lado noturno).
+              vec3 cloudNight = vec3(0.008, 0.012, 0.026) * mix(0.6, 1.0, lit);
+              cloudCol = mix(cloudNight, cloudDay, dayC);
+              cloudCol = mix(cloudCol, uColorSunset, termC * (0.40 + 0.28 * (1.0 - lit)));
+              // Perto do limbo da casca a nuvem some suavemente (sem "linha" dura)
+              cloudA = cover * 0.92 * smoothstep(0.0, 0.22, facing);
+            }
+          }
+
+          // Sombra das nuvens no terreno (só de dia): projeta o ponto do solo em direção ao sol
+          float bP = bC;
+          float dP = bP * bP - (dot(cameraPosition, cameraPosition) - uPlanetRadius * uPlanetRadius);
+          if (dP > 0.0 && bP < 0.0) {
+            float tP = -bP - sqrt(dP);
+            vec3 Q = cameraPosition + rd * tP;
+            float dayQ = smoothstep(0.02, 0.30, dot(Q / uPlanetRadius, sunD));
+            if (dayQ > 0.001) {
+              float bq = dot(Q, sunD);
+              float cq = dot(Q, Q) - Rc * Rc;
+              float sLen = -bq + sqrt(max(bq * bq - cq, 0.0));
+              vec3 S = Q + sunD * sLen;
+              float detailS = 1.0 - smoothstep(Hc * 8.0, Hc * 30.0, tP);
+              float densS = cloudDensLite(S, Rc, detailS, wind);
+              shadowA = smoothstep(0.42, 0.70, densS) * dayQ * 0.34;
+            }
+          }
+
+          // Saída pré-multiplicada: o halo do limbo soma luz; nuvens e sombras cobrem o terreno atrás.
+          float totalA = cloudA + shadowA * (1.0 - cloudA);
+          gl_FragColor = vec4(limbCol * fadeIn + cloudCol * cloudA * fadeIn, totalA * fadeIn);
         }
       `,
       transparent: true,
