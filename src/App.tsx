@@ -1,4 +1,5 @@
 import {
+  type CSSProperties,
   lazy,
   Suspense,
   useCallback,
@@ -37,6 +38,7 @@ import {
   VirtualInputs,
 } from './engine/FlightEngine';
 import { readSavedPlayerSummary } from './engine/playerState';
+import { KeyBindings, setActiveKeyBindings } from './keyBindings';
 import {
   createDefaultConfig,
   detectTouchDevice,
@@ -50,6 +52,7 @@ import {
   DescentBenchmarkRun,
   DiagnosticFlags,
   HudToastMessage,
+  HudTextScale,
   QualityLevel,
   SimulationConfig,
   StationColliderAuditReport,
@@ -215,6 +218,13 @@ export default function App() {
   const [autoQuality, setAutoQuality] = useState(initialSettings.autoQuality);
   const [manualQuality, setManualQuality] = useState<QualityLevel>(
     initialSettings.manualQuality,
+  );
+  const [reducedEffects, setReducedEffects] = useState(initialSettings.reducedEffects);
+  const [hudTextScale, setHudTextScale] = useState<HudTextScale>(
+    initialSettings.hudTextScale,
+  );
+  const [keyBindings, setKeyBindings] = useState<KeyBindings>(
+    initialSettings.keyBindings,
   );
   const [diagnostics, setDiagnostics] =
     useState<DiagnosticFlags>(DEFAULT_DIAGNOSTICS);
@@ -499,6 +509,8 @@ export default function App() {
     engine.setMuted(initialSettings.muted);
     engine.setAutoQuality(initialSettings.autoQuality);
     engine.setManualQuality(initialSettings.manualQuality);
+    engine.setReducedEffects(initialSettings.reducedEffects);
+    engine.setKeyBindings(initialSettings.keyBindings);
     engine.setDebugEnabled(isDebugEnabled());
     engineRef.current = engine;
 
@@ -522,6 +534,15 @@ export default function App() {
     engineRef.current?.setAutoQuality(autoQuality);
     if (!autoQuality) engineRef.current?.setManualQuality(manualQuality);
   }, [autoQuality, manualQuality]);
+
+  useEffect(() => {
+    engineRef.current?.setReducedEffects(reducedEffects);
+  }, [reducedEffects]);
+
+  useEffect(() => {
+    setActiveKeyBindings(keyBindings);
+    engineRef.current?.setKeyBindings(keyBindings);
+  }, [keyBindings]);
 
   useEffect(() => {
     engineRef.current?.setDiagnostics(diagnostics);
@@ -592,14 +613,31 @@ export default function App() {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(
           STORAGE_KEY,
-          JSON.stringify({ config, muted: isMuted, autoQuality, manualQuality }),
+          JSON.stringify({
+            config,
+            muted: isMuted,
+            autoQuality,
+            manualQuality,
+            reducedEffects,
+            hudTextScale,
+            keyBindings,
+          }),
         );
         setLastSavedAt(formatSaveClock());
       }
     } catch {
       // Ignore storage quota or private browsing errors
     }
-  }, [config, isMuted, autoQuality, manualQuality, formatSaveClock]);
+  }, [
+    config,
+    isMuted,
+    autoQuality,
+    manualQuality,
+    reducedEffects,
+    hudTextScale,
+    keyBindings,
+    formatSaveClock,
+  ]);
 
   const handleSaveNow = useCallback(() => {
     persistSettingsNow();
@@ -635,7 +673,16 @@ export default function App() {
         saveTimerRef.current = null;
       }
     };
-  }, [config, isMuted, autoQuality, manualQuality, persistSettingsNow]);
+  }, [
+    config,
+    isMuted,
+    autoQuality,
+    manualQuality,
+    reducedEffects,
+    hudTextScale,
+    keyBindings,
+    persistSettingsNow,
+  ]);
 
   const handleToggleTargetLock = useCallback(() => {
     engineRef.current?.setTargetLocked(!targetLockedRef.current);
@@ -1095,7 +1142,12 @@ export default function App() {
     config.cameraMode === 'cockpit' && telemetry.playerMode === 'ship';
 
   return (
-    <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#05050d]">
+    <main
+      className={`relative w-screen h-[100dvh] overflow-hidden bg-[#05050d] ${
+        hudTextScale > 1 ? 'hud-scaled' : ''
+      } ${reducedEffects ? 'reduce-effects' : ''}`}
+      style={{ '--hud-text-scale': hudTextScale } as CSSProperties}
+    >
       <div
         ref={canvasMountRef}
         className="w-full h-full"
@@ -1259,6 +1311,12 @@ export default function App() {
         activeSliderId={activeSliderId}
         autoQuality={autoQuality}
         manualQuality={manualQuality}
+        reducedEffects={reducedEffects}
+        onToggleReducedEffects={() => setReducedEffects((v) => !v)}
+        hudTextScale={hudTextScale}
+        onSelectTextScale={setHudTextScale}
+        keyBindings={keyBindings}
+        onChangeKeyBindings={setKeyBindings}
         qualityLevel={telemetry.qualityLevel}
         isTouchDevice={isTouchDevice}
         isFullscreen={isFullscreen}

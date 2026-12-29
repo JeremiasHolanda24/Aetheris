@@ -1,3 +1,4 @@
+import { KeyBindings, sanitizeKeyBindings } from './keyBindings';
 import {
   ATMOSPHERE_HEIGHT_MAX,
   ATMOSPHERE_HEIGHT_MIN,
@@ -6,6 +7,8 @@ import {
   CharacterCameraMode,
   DEFAULT_CONFIG,
   LEGACY_ATMOSPHERE_HEIGHT,
+  HUD_TEXT_SCALES,
+  HudTextScale,
   PLANET_RADIUS_MAX,
   PLANET_RADIUS_MIN,
   QualityLevel,
@@ -21,6 +24,22 @@ export interface LoadedSettings {
   autoQuality: boolean;
   /** Nível escolhido pelo jogador quando a qualidade automática está desligada. */
   manualQuality: QualityLevel;
+  /** Menos movimento: sem tremor de câmera, menos partículas e sem animações. */
+  reducedEffects: boolean;
+  hudTextScale: HudTextScale;
+  keyBindings: KeyBindings;
+}
+
+export function prefersReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function detectTouchDevice(): boolean {
@@ -195,5 +214,14 @@ export function loadInitialSettings(isTouch: boolean): LoadedSettings {
       stored.manualQuality <= 3
         ? (stored.manualQuality as QualityLevel)
         : 1,
+    reducedEffects:
+      stored && typeof stored.reducedEffects === 'boolean'
+        ? stored.reducedEffects
+        : prefersReducedMotion(),
+    hudTextScale:
+      stored && HUD_TEXT_SCALES.includes(stored.hudTextScale as HudTextScale)
+        ? (stored.hudTextScale as HudTextScale)
+        : 1,
+    keyBindings: sanitizeKeyBindings(stored ? stored.keyBindings : null),
   };
 }

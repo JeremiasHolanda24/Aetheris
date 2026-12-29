@@ -13,6 +13,10 @@ export type CameraMode = 'chase' | 'cockpit' | 'orbit';
 export type PlayerMode = 'ship' | 'character';
 export type CharacterCameraMode = 'third' | 'first';
 export type QualityLevel = 0 | 1 | 2 | 3;
+
+/** Escala do texto da interface: normal, grande, muito grande. */
+export type HudTextScale = 1 | 1.15 | 1.3;
+export const HUD_TEXT_SCALES: ReadonlyArray<HudTextScale> = [1, 1.15, 1.3];
 export type LandingState = 'flying' | 'landing' | 'landed' | 'takeoff';
 export type {
   PoiType,

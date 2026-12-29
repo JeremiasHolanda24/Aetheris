@@ -21,14 +21,17 @@ import React, { lazy, useEffect, useState } from 'react';
 import { Home, Play, RotateCcw, Save } from 'lucide-react';
 import {
   DiagnosticFlags,
+  HudTextScale,
   OtherDrawBreakdown,
   QualityLevel,
   SimulationConfig,
   StationColliderStats,
 } from '../../types/simulation';
+import type { KeyBindings } from '../../keyBindings';
 import type { PlayerStateSnapshot } from '../../engine/playerState';
 import type { StationTestSpot } from '../../engine/SpaceStationManager';
 import { AudioTab } from './AudioTab';
+import { AccessibilityTab } from './AccessibilityTab';
 import { ControlsTab } from './ControlsTab';
 import { DebugTab } from './DebugTab';
 import { GameTab } from './GameTab';
@@ -51,6 +54,12 @@ export interface PauseMenuProps {
   activeSliderId: string | null;
   autoQuality: boolean;
   manualQuality: QualityLevel;
+  reducedEffects: boolean;
+  onToggleReducedEffects: () => void;
+  hudTextScale: HudTextScale;
+  onSelectTextScale: (scale: HudTextScale) => void;
+  keyBindings: KeyBindings;
+  onChangeKeyBindings: (bindings: KeyBindings) => void;
   qualityLevel: QualityLevel;
   isTouchDevice?: boolean;
   isFullscreen?: boolean;
@@ -111,6 +120,12 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
     activeSliderId,
     autoQuality,
     manualQuality,
+    reducedEffects,
+    onToggleReducedEffects,
+    hudTextScale,
+    onSelectTextScale,
+    keyBindings,
+    onChangeKeyBindings,
     qualityLevel,
     isTouchDevice = false,
     isFullscreen = false,
@@ -309,6 +324,7 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
               {activeTab === 'controls' && (
                 <ControlsTab
                   config={config}
+                  keyBindings={keyBindings}
                   isFullscreen={isFullscreen}
                   activeSliderId={activeSliderId}
                   isDraggingAny={isDraggingAny}
@@ -318,7 +334,19 @@ export const PauseMenu: React.FC<PauseMenuProps> = React.memo(
                 />
               )}
 
-              {activeTab === 'help' && <HelpTab />}
+              {activeTab === 'access' && (
+                <AccessibilityTab
+                  reducedEffects={reducedEffects}
+                  hudTextScale={hudTextScale}
+                  keyBindings={keyBindings}
+                  isTouchDevice={isTouchDevice}
+                  onToggleReducedEffects={onToggleReducedEffects}
+                  onSelectTextScale={onSelectTextScale}
+                  onChangeKeyBindings={onChangeKeyBindings}
+                />
+              )}
+
+              {activeTab === 'help' && <HelpTab keyBindings={keyBindings} />}
 
               {activeTab === 'debug' && debugEnabled && (
                 <DebugTab

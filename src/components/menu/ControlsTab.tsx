@@ -6,12 +6,14 @@ import {
   DEFAULT_CONFIG,
   SimulationConfig,
 } from '../../types/simulation';
+import { formatActionKeys, KeyBindings } from '../../keyBindings';
 import { SliderRow } from './SliderRow';
 import { ToggleRow } from './ToggleRow';
 
 interface ControlsTabProps {
   config: SimulationConfig;
   isFullscreen: boolean;
+  keyBindings: KeyBindings;
   activeSliderId: string | null;
   isDraggingAny: boolean;
   onActiveSliderChange: (id: string | null) => void;
@@ -33,6 +35,7 @@ const CHAR_CAMERA_MODES: ReadonlyArray<{ id: CharacterCameraMode; label: string 
 export const ControlsTab: React.FC<ControlsTabProps> = ({
   config,
   isFullscreen,
+  keyBindings,
   activeSliderId,
   isDraggingAny,
   onActiveSliderChange,
@@ -214,7 +217,7 @@ export const ControlsTab: React.FC<ControlsTabProps> = ({
         <p className="text-[11px] text-[var(--hud-muted)] leading-relaxed">
           {config.cameraMode === 'orbit'
             ? 'Arraste para girar a câmera e use pinça/scroll para zoom.'
-            : 'Nave: W/S/A/D/E/C · Espaço Turbo · Q Sonar · T Alvo · L Pousar/Decolar · Astronauta: Arraste p/ olhar · WASD · Q Sonar · X Jetpack · Z Inercial · V 1ª/3ª Pessoa.'}
+            : `Nave: ${formatActionKeys(keyBindings, 'forward')}/${formatActionKeys(keyBindings, 'back')}/${formatActionKeys(keyBindings, 'left')}/${formatActionKeys(keyBindings, 'right')}/${formatActionKeys(keyBindings, 'pitchUp')}/${formatActionKeys(keyBindings, 'pitchDown')} · ${formatActionKeys(keyBindings, 'boost')} Turbo · ${formatActionKeys(keyBindings, 'sonar')} Sonar · T Alvo · ${formatActionKeys(keyBindings, 'land')} Pousar/Decolar · Astronauta: Arraste p/ olhar · ${formatActionKeys(keyBindings, 'jetpack')} Jetpack · ${formatActionKeys(keyBindings, 'dampeners')} Inercial · ${formatActionKeys(keyBindings, 'cameraToggle')} 1ª/3ª Pessoa. Mude as teclas em Acessib.`}
         </p>
       </div>
 

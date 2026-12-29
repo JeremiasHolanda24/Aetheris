@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createDefaultKeyBindings } from './keyBindings';
 import {
   createDefaultConfig,
   LEGACY_STORAGE_KEY,
@@ -33,6 +34,9 @@ describe('settingsStorage.ts', () => {
       muted: true,
       autoQuality: false,
       manualQuality: 1,
+      reducedEffects: false,
+      hudTextScale: 1,
+      keyBindings: createDefaultKeyBindings(),
     });
     expect(localStorage.getItem(LEGACY_STORAGE_KEY)).toBeNull();
   });
@@ -45,6 +49,9 @@ describe('settingsStorage.ts', () => {
       muted: false,
       autoQuality: true,
       manualQuality: 1,
+      reducedEffects: false,
+      hudTextScale: 1,
+      keyBindings: createDefaultKeyBindings(),
     });
 
     localStorage.setItem(
@@ -111,5 +118,30 @@ describe('settingsStorage.ts', () => {
       JSON.stringify({ muted: false, autoQuality: false, manualQuality: 1.5 }),
     );
     expect(loadInitialSettings(false).manualQuality).toBe(1);
+  });
+
+  it('loads accessibility settings and rejects invalid ones', () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        reducedEffects: true,
+        hudTextScale: 1.3,
+        keyBindings: { land: ['KeyP'], fire: ['Escape'] },
+      }),
+    );
+    const ok = loadInitialSettings(false);
+    expect(ok.reducedEffects).toBe(true);
+    expect(ok.hudTextScale).toBe(1.3);
+    expect(ok.keyBindings.land).toEqual(['KeyP']);
+    expect(ok.keyBindings.fire).toEqual(['KeyF']);
+
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ reducedEffects: 'x', hudTextScale: 2, keyBindings: 7 }),
+    );
+    const bad = loadInitialSettings(false);
+    expect(bad.reducedEffects).toBe(false);
+    expect(bad.hudTextScale).toBe(1);
+    expect(bad.keyBindings).toEqual(createDefaultKeyBindings());
   });
 });

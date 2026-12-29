@@ -44,6 +44,8 @@ export class CameraRig {
   private hasPrevOrbitShipPos = false;
   private readonly prevOrbitShipPos = new THREE.Vector3();
   private impactShake = 0;
+  /** Acessibilidade: sem tremor de câmera nem variação de FOV por velocidade. */
+  private reducedMotion = false;
 
   // Station interior/exterior camera transition & pull-in state
   private interiorCamActive = false;
@@ -93,7 +95,13 @@ export class CameraRig {
     }
   }
 
+  public setReducedMotion(reduced: boolean): void {
+    this.reducedMotion = reduced;
+    if (reduced) this.impactShake = 0;
+  }
+
   public triggerImpactShake(intensity: number): void {
+    if (this.reducedMotion) return;
     this.impactShake = Math.max(
       this.impactShake,
       THREE.MathUtils.clamp(intensity, 0, 1.5),
@@ -320,7 +328,7 @@ export class CameraRig {
     // Rigidly anchor camera to ship frame so high speed or sharp turns never lose the ship
     this.camera.position.copy(_desiredCamPos);
 
-    if (reentryIntensity > 0.04) {
+    if (reentryIntensity > 0.04 && !this.reducedMotion) {
       const shake = reentryIntensity * (mode === 'cockpit' ? 0.05 : 0.12);
       this.camera.position.x += Math.sin(elapsed * 53) * shake;
       this.camera.position.y += Math.cos(elapsed * 61) * shake;
@@ -342,15 +350,13 @@ export class CameraRig {
     _currentLookAt.copy(_desiredLookAt);
     this.camera.lookAt(_currentLookAt);
 
-    const speedRatio = THREE.MathUtils.clamp(
-      speed / Math.max(maxSpeed, 1),
-      0,
-      1.3,
-    );
+    const speedRatio = this.reducedMotion
+      ? 0
+      : THREE.MathUtils.clamp(speed / Math.max(maxSpeed, 1), 0, 1.3);
     const targetFov =
       mode === 'cockpit'
-        ? 64 + speedRatio * 6 + reentryIntensity * 2.5
-        : 60 + speedRatio * 10 + reentryIntensity * 4.5;
+        ? 64 + speedRatio * 6 + (this.reducedMotion ? 0 : reentryIntensity * 2.5)
+        : 60 + speedRatio * 10 + (this.reducedMotion ? 0 : reentryIntensity * 4.5);
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 5, dt);
       this.camera.updateProjectionMatrix();
@@ -675,7 +681,7 @@ export class CameraRig {
     _currentLookAt.copy(_desiredLookAt);
     this.camera.lookAt(_currentLookAt);
 
-    const speedBoost = THREE.MathUtils.clamp(speed / 18, 0, 1);
+    const speedBoost = this.reducedMotion ? 0 : THREE.MathUtils.clamp(speed / 18, 0, 1);
     const targetFov =
       (characterCamera === 'first' ? 70 : 64) + speedBoost * 5;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {

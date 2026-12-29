@@ -143,6 +143,7 @@ import {
   DustFx,
 } from './DustFx';
 import { BiomeSample, sampleBiome } from './biomes';
+import type { KeyBindings } from '../keyBindings';
 
 export type {
   FlightEngineCallbacks,
@@ -229,6 +230,8 @@ export class FlightEngine {
   private playerState = new PlayerState();
   private readonly activeExplorePoiPos = new THREE.Vector3();
   private particleRatio = 1.0;
+  private presetParticleRatio = 1.0;
+  private reducedEffects = false;
   private floraDensityRatio = 1.0;
   private floraViewRatio = 1.0;
 
@@ -1204,6 +1207,23 @@ export class FlightEngine {
     this.soundEngine.playThrusterTest(kind === 'jetpack');
   }
 
+  /** Acessibilidade: menos partículas, sem tremor de câmera nem FOV dinâmico. */
+  public setReducedEffects(reduced: boolean): void {
+    this.reducedEffects = reduced;
+    this.cameraRig.setReducedMotion(reduced);
+    this.refreshParticleRatio();
+  }
+
+  private refreshParticleRatio(): void {
+    const ratio = this.presetParticleRatio * (this.reducedEffects ? 0.3 : 1);
+    this.particleRatio = ratio;
+    this.dustFx.countRatio = ratio;
+  }
+
+  public setKeyBindings(bindings: KeyBindings): void {
+    this.inputController.setKeyBindings(bindings);
+  }
+
   public setAutoQuality(enabled: boolean): void {
     this.qualityScaler.setEnabled(enabled);
   }
@@ -2151,8 +2171,8 @@ export class FlightEngine {
       this.keyLight.castShadow = preset.shadowsEnabled;
       this.renderer.shadowMap.needsUpdate = true;
     }
-    this.particleRatio = preset.particleRatio;
-    this.dustFx.countRatio = preset.particleRatio;
+    this.presetParticleRatio = preset.particleRatio;
+    this.refreshParticleRatio();
     this.floraDensityRatio = preset.floraDensityRatio;
     this.floraViewRatio = preset.floraViewRatio;
     this.planetManager.setGrassDetail(

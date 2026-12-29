@@ -1,17 +1,18 @@
 import React from 'react';
+import { formatActionKeys, KeyBindings } from '../../keyBindings';
 
-const GUIDE_LINES: ReadonlyArray<{ title: string; text: string }> = [
+const guideLines = (k: KeyBindings): ReadonlyArray<{ title: string; text: string }> => [
   {
     title: 'Voar',
-    text: 'Use o manche à esquerda (ou WASD) para manobrar e Acelerar/Turbo (ou Espaço) para ganhar velocidade.',
+    text: `Use o manche à esquerda (ou ${formatActionKeys(k, 'left')}/${formatActionKeys(k, 'forward')}/${formatActionKeys(k, 'right')}/${formatActionKeys(k, 'back')}) para manobrar e Acelerar/Turbo (ou ${formatActionKeys(k, 'boost')}) para ganhar velocidade.`,
   },
   {
     title: 'Pousar',
-    text: 'Aproxime-se do solo em baixa velocidade e toque em POUSAR (ou L) para descer a pé com o traje.',
+    text: `Aproxime-se do solo em baixa velocidade e toque em POUSAR (ou ${formatActionKeys(k, 'land')}) para descer a pé com o traje.`,
   },
   {
     title: 'Coletar',
-    text: 'Chegue perto de cristais, sucata ou relíquias e segure COLETAR (ou E) até encher a mochila.',
+    text: `Chegue perto de cristais, sucata ou relíquias e segure COLETAR (ou ${formatActionKeys(k, 'collect')}) até encher a mochila.`,
   },
   {
     title: 'Estação',
@@ -19,17 +20,17 @@ const GUIDE_LINES: ReadonlyArray<{ title: string; text: string }> = [
   },
   {
     title: 'Sonar',
-    text: 'Toque no botão circular do sonar à direita (ou Q) para revelar pontos de interesse e a estação.',
+    text: `Toque no botão circular do sonar à direita (ou ${formatActionKeys(k, 'sonar')}) para revelar pontos de interesse e a estação.`,
   },
 ];
 
-export const HelpTab: React.FC = () => (
+export const HelpTab: React.FC<{ keyBindings: KeyBindings }> = ({ keyBindings }) => (
   <div className="flex flex-col gap-3">
     <h3 className="hud-label text-xs font-semibold text-[var(--hud-cyan-bright)]">
       Como jogar
     </h3>
     <ol className="flex flex-col gap-2.5 text-xs">
-      {GUIDE_LINES.map((item, idx) => (
+      {guideLines(keyBindings).map((item, idx) => (
         <li
           key={item.title}
           className="flex items-start gap-3 pb-2 border-b border-white/5 last:border-b-0"

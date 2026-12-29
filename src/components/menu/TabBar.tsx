@@ -1,5 +1,6 @@
 import React from 'react';
 import {
+  Accessibility,
   Bug,
   Gamepad2,
   HelpCircle,
@@ -13,6 +14,7 @@ export type PauseMenuTab =
   | 'graphics'
   | 'audio'
   | 'controls'
+  | 'access'
   | 'help'
   | 'debug';
 
@@ -31,6 +33,7 @@ const BASE_TABS: ReadonlyArray<{
   { id: 'graphics', label: 'Gráficos', Icon: Sliders },
   { id: 'audio', label: 'Som', Icon: Volume2 },
   { id: 'controls', label: 'Controles', Icon: Gamepad2 },
+  { id: 'access', label: 'Acessib.', Icon: Accessibility },
   { id: 'help', label: 'Ajuda', Icon: HelpCircle },
 ];
 

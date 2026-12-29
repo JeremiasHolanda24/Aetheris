@@ -1,4 +1,5 @@
 import React, { useEffect, useImperativeHandle, useRef } from 'react';
+import { getKeyLabel } from '../keyBindings';
 import {
   CollectHudState,
   HorizonHudState,
@@ -594,7 +595,7 @@ export const OffScreenHud = React.forwardRef<
         }
       }
       if (prompt.visible && stationPromptTextRef.current) {
-        const text = `[E] · ${prompt.actionText} · ${prompt.label}`;
+        const text = `[${getKeyLabel('collect')}] · ${prompt.actionText} · ${prompt.label}`;
         if (lastStationPromptTextRef.current !== text) {
           lastStationPromptTextRef.current = text;
           stationPromptTextRef.current.textContent = text;
@@ -753,7 +754,7 @@ export const OffScreenHud = React.forwardRef<
         textEl.textContent = `Coletando ${collect.label}...`;
         textEl.style.color = '#7dd3fc';
       } else {
-        textEl.textContent = `Segure [E] · Coletar ${collect.label}`;
+        textEl.textContent = `Segure [${getKeyLabel('collect')}] · Coletar ${collect.label}`;
         textEl.style.color = '#f1f5f9';
       }
 
@@ -1623,7 +1624,7 @@ export const OffScreenHud = React.forwardRef<
           ref={collectTextRef}
           className="text-xs font-medium text-slate-100 whitespace-nowrap"
         >
-          Segure [E] · Coletar
+          Segure [{getKeyLabel('collect')}] · Coletar
         </span>
         <div className="w-full h-1.5 rounded-[2px] bg-slate-800 overflow-hidden">
           <div
@@ -1679,7 +1680,7 @@ export const OffScreenHud = React.forwardRef<
           ref={stationPromptTextRef}
           className="text-xs font-semibold text-[var(--hud-cyan-bright)] whitespace-nowrap truncate"
         >
-          [E] · Usar terminal
+          [{getKeyLabel('collect')}] · Usar terminal
         </span>
       </div>
 
