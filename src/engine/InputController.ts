@@ -1,5 +1,10 @@
 import * as THREE from 'three';
 import { CameraMode, PlayerMode } from '../types/simulation';
+import {
+  ActionId,
+  KeyBindings,
+  createDefaultKeyBindings,
+} from '../keyBindings';
 
 export interface VirtualInputs {
   thrust: number; // -0.5..1
@@ -54,6 +59,7 @@ export class InputController {
   private playerMode: PlayerMode = 'ship';
   private enabled = true;
   private keysDown = new Set<string>();
+  private bindings: KeyBindings = createDefaultKeyBindings();
   private activeFirePointerIds = new Set<number>();
   private activeLookPointerId: number | null = null;
   private prevLookX = 0;
@@ -208,6 +214,24 @@ export class InputController {
     this.pendingJumpEdge = false;
   }
 
+  public setKeyBindings(bindings: KeyBindings): void {
+    this.bindings = bindings;
+    // Evita tecla "presa" ao trocar o mapeamento com algo pressionado
+    this.keysDown.clear();
+  }
+
+  private down(action: ActionId): boolean {
+    const codes = this.bindings[action];
+    for (let i = 0; i < codes.length; i++) {
+      if (this.keysDown.has(codes[i])) return true;
+    }
+    return false;
+  }
+
+  private matches(action: ActionId, code: string): boolean {
+    return this.bindings[action].includes(code);
+  }
+
   public setEnabled(enabled: boolean): void {
     if (this.enabled === enabled) return;
     this.enabled = enabled;
@@ -248,19 +272,19 @@ export class InputController {
 
   public sampleFlightInputs(invertPitch: boolean): FlightInputSample {
     let turnInput = this.virtualInputs.turn;
-    if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) turnInput += 1;
-    if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) turnInput -= 1;
+    if (this.down('left') || this.keysDown.has('ArrowLeft')) turnInput += 1;
+    if (this.down('right') || this.keysDown.has('ArrowRight')) turnInput -= 1;
     turnInput = THREE.MathUtils.clamp(turnInput, -1, 1);
 
     let pitchInput = this.virtualInputs.pitch;
-    if (this.keysDown.has('KeyE') || this.keysDown.has('KeyR')) pitchInput += 1;
-    if (this.keysDown.has('KeyC')) pitchInput -= 1;
+    if (this.down('pitchUp')) pitchInput += 1;
+    if (this.down('pitchDown')) pitchInput -= 1;
     pitchInput = THREE.MathUtils.clamp(pitchInput, -1, 1);
     if (invertPitch) pitchInput = -pitchInput;
 
     const isBraking =
       this.virtualInputs.thrust < -0.05 ||
-      this.keysDown.has('KeyS') ||
+      this.down('back') ||
       this.keysDown.has('ArrowDown');
 
     let thrustInput = 0;
@@ -268,26 +292,25 @@ export class InputController {
       thrustInput = -1;
     } else {
       thrustInput = Math.max(0, this.virtualInputs.thrust);
-      if (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) thrustInput += 1;
+      if (this.down('forward') || this.keysDown.has('ArrowUp')) thrustInput += 1;
       thrustInput = THREE.MathUtils.clamp(thrustInput, 0, 1);
     }
 
     const isThrusting =
       !isBraking &&
       (this.virtualInputs.thrust > 0.05 ||
-        this.keysDown.has('KeyW') ||
+        this.down('forward') ||
         this.keysDown.has('ArrowUp'));
 
     const isBoosting =
       !isBraking &&
       (this.virtualInputs.boost ||
-        this.keysDown.has('Space') ||
-        this.keysDown.has('ShiftLeft'));
+        this.down('boost'));
 
     const wantsFire =
       this.playerMode === 'ship' &&
       (this.virtualInputs.firing ||
-        this.keysDown.has('KeyF') ||
+        this.down('fire') ||
         (this.activeFirePointerIds.size > 0 &&
           this.getCameraMode() !== 'orbit'));
 
@@ -302,13 +325,13 @@ export class InputController {
 
   public sampleCharacterInputs(): CharacterInputSample {
     let forward = this.virtualInputs.pitch;
-    if (this.keysDown.has('KeyW')) forward += 1;
-    if (this.keysDown.has('KeyS')) forward -= 1;
+    if (this.down('forward')) forward += 1;
+    if (this.down('back')) forward -= 1;
     forward = THREE.MathUtils.clamp(forward, -1, 1);
 
     let strafe = -this.virtualInputs.turn;
-    if (this.keysDown.has('KeyD')) strafe += 1;
-    if (this.keysDown.has('KeyA')) strafe -= 1;
+    if (this.down('right')) strafe += 1;
+    if (this.down('left')) strafe -= 1;
     strafe = THREE.MathUtils.clamp(strafe, -1, 1);
 
     let keyYaw = 0;
@@ -319,22 +342,11 @@ export class InputController {
     if (this.keysDown.has('ArrowUp')) keyPitch += 1;
     if (this.keysDown.has('ArrowDown')) keyPitch -= 1;
 
-    const up = Boolean(this.keysDown.has('Space') || this.virtualInputs.charUp);
-    const down = Boolean(
-      this.keysDown.has('KeyC') ||
-        this.keysDown.has('ControlLeft') ||
-        this.keysDown.has('ControlRight') ||
-        this.virtualInputs.charDown,
-    );
-    const sprint = Boolean(
-      this.keysDown.has('ShiftLeft') ||
-        this.keysDown.has('ShiftRight') ||
-        this.virtualInputs.boost,
-    );
+    const up = Boolean(this.down('jump') || this.virtualInputs.charUp);
+    const down = Boolean(this.down('crouch') || this.virtualInputs.charDown);
+    const sprint = Boolean(this.down('sprint') || this.virtualInputs.boost);
 
-    const collectHeld = Boolean(
-      this.keysDown.has('KeyE') || this.virtualInputs.collect,
-    );
+    const collectHeld = Boolean(this.down('collect') || this.virtualInputs.collect);
 
     this.charSample.forward = forward;
     this.charSample.strafe = strafe;
@@ -362,20 +374,20 @@ export class InputController {
     if (tag === 'INPUT' && e.code.startsWith('Arrow')) return;
 
     if (!e.repeat) {
-      if (e.code === 'KeyL') {
+      if (this.matches('land', e.code)) {
         this.onLandToggle?.();
-      } else if (e.code === 'KeyQ' && tag !== 'INPUT') {
+      } else if (this.matches('sonar', e.code) && tag !== 'INPUT') {
         this.onTriggerSonar?.();
-      } else if (e.code === 'KeyV' && tag !== 'INPUT') {
+      } else if (this.matches('cameraToggle', e.code) && tag !== 'INPUT') {
         this.onToggleCharacterCamera?.();
       } else if (this.playerMode === 'character') {
-        if (e.code === 'KeyX' || e.code === 'KeyJ') {
+        if (this.matches('jetpack', e.code)) {
           this.onToggleJetpack?.();
-        } else if (e.code === 'KeyZ') {
+        } else if (this.matches('dampeners', e.code)) {
           this.onToggleDampeners?.();
-        } else if (e.code === 'KeyF' && tag !== 'INPUT') {
+        } else if (this.matches('scanner', e.code) && tag !== 'INPUT') {
           this.onToggleScannerMode?.();
-        } else if (e.code === 'Space') {
+        } else if (this.matches('jump', e.code)) {
           this.pendingJumpEdge = true;
         }
       }

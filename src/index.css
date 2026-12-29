@@ -234,3 +234,25 @@ input[type="range"].flight-slider::-moz-range-thumb {
     animation: none;
   }
 }
+
+/* Acessibilidade: tamanho do texto da interface (HUD e menus) */
+.hud-scaled .text-\[8px\] { font-size: calc(8px * var(--hud-text-scale, 1)); line-height: 1.3; }
+.hud-scaled .text-\[9px\] { font-size: calc(9px * var(--hud-text-scale, 1)); line-height: 1.3; }
+.hud-scaled .text-\[10px\] { font-size: calc(10px * var(--hud-text-scale, 1)); line-height: 1.3; }
+.hud-scaled .text-\[11px\] { font-size: calc(11px * var(--hud-text-scale, 1)); line-height: 1.35; }
+.hud-scaled .text-xs { font-size: calc(0.75rem * var(--hud-text-scale, 1)); line-height: 1.4; }
+.hud-scaled .text-sm { font-size: calc(0.875rem * var(--hud-text-scale, 1)); line-height: 1.4; }
+.hud-scaled .text-base { font-size: calc(1rem * var(--hud-text-scale, 1)); line-height: 1.4; }
+.hud-scaled .text-lg { font-size: calc(1.125rem * var(--hud-text-scale, 1)); line-height: 1.35; }
+/* Textos truncados deixam de cortar tão cedo em telas estreitas */
+.hud-scaled .truncate { white-space: normal; overflow: visible; text-overflow: clip; }
+
+/* Acessibilidade: reduzir efeitos (animações e transições da interface) */
+.reduce-effects *,
+.reduce-effects *::before,
+.reduce-effects *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
